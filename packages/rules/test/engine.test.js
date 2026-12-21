@@ -81,7 +81,7 @@ describe('a working rack', () => {
     run(st, 5);
     r.bays[0].broken = true;
     HS.tick(st);
-    const t = st.tickets.find(x => !x.closed && x.label.includes('GA1 bay 1'));
+    const t = st.tickets.find(x => !x.closed && x.label.includes('GA1 U1'));
     expect(t).toBeTruthy();
     expect(HS.claimTicket(st, t.id, 'Sam')).toBe(true);
     expect(t.claimedBy).toBe('Sam');
@@ -383,7 +383,7 @@ describe('old saves', () => {
     old.racks.forEach(q => { delete q.torB; delete q.mgmt; delete q.taps; q.feeds = q.feeds.filter(Boolean); q.bays.forEach(d => { if (d) { delete d.links; delete d.mg; delete d.setup; delete d.parts.nic; delete d.parts.fan; } }); });
     HS.migrate(old);
     const q = old.racks[0];
-    expect(old.v).toBe(2);
+    expect(old.v).toBe(3);
     expect(q.mgmt.wired).toBe(true);
     expect(q.bays[0].links[0]).toMatchObject({ sw: 'A' });
     expect(old.sites.garage.pw.A.ats).toBe(true);
@@ -395,3 +395,84 @@ describe('old saves', () => {
     expect(n).toBe(4);
   });
 });
+
+describe('true 42U racks', () => {
+  it('fills by rack unit: 38 one-U servers fit under the switches, the 39th does not', () => {
+    const st = HS.create({ seed: 5, money: 1e6 }); st.freeUnlock = true;
+    const r = HS.buyRack(st, 'GA', 0, 'rack1');
+    for (let i = 0; i < 38; i++) expect(HS.installServer(st, r.id, 'web1')).toBeTruthy();
+    expect(HS.installServer(st, r.id, 'web1')).toBeNull();
+    expect(HS.usedU(r)).toBe(38);
+    expect(HS.rackFreeU(r)).toBe(0);
+  });
+  it('stacks new servers from the bottom at their real height', () => {
+    const st = HS.create({ seed: 5, money: 1e6 }); st.freeUnlock = true; st.level = 12;
+    const r = HS.buyRack(st, 'GA', 0, 'rack1');
+    const a = HS.installServer(st, r.id, 'gpu1'), b = HS.installServer(st, r.id, 'db1'), c = HS.installServer(st, r.id, 'web1');
+    expect(r.bays.indexOf(a)).toBe(0);   // U1 to U4
+    expect(r.bays.indexOf(b)).toBe(4);   // U5 to U6
+    expect(r.bays.indexOf(c)).toBe(6);   // U7
+    expect(HS.installServer(st, r.id, 'web1', 2)).toBeNull();   // inside the 4U node
+    for (let i = 0; i < 7; i++) HS.installServer(st, r.id, 'sto1');   // 28U more: 35 used
+    expect(HS.installServer(st, r.id, 'gpu1')).toBeNull();     // only 3U left
+    expect(HS.installServer(st, r.id, 'db1')).toBeTruthy();
+  });
+  it('moves a server to any free U and keeps its cables', () => {
+    const { st, r } = wiredGarage();
+    const d = r.bays[0], links = JSON.stringify(d.links);
+    expect(HS.moveDevice(st, d.id, 2)).toBe(false);            // U2 is taken
+    expect(HS.moveDevice(st, d.id, 20)).toBe(true);
+    expect(r.bays[19]).toBe(d); expect(r.bays[0]).toBeNull();
+    expect(JSON.stringify(d.links)).toBe(links);
+    expect(HS.moveDevice(st, d.id)).toBe(true);                // back to the lowest free space
+    expect(r.bays[0]).toBe(d);
+    HS.moveDevice(st, d.id, 30); HS.compactRack(st, r.id);
+    expect(r.bays.slice(0, 4).every(Boolean)).toBe(true);
+    expect(HS.moveDevice(st, d.id, 39)).toBe(false);           // the top 4U belong to the switches
+  });
+  it('mounts firewalls and a rack UPS in the rack, using its space and power', () => {
+    const { st, r } = wiredGarage(); st.freeUnlock = true; st.money = 1e6; st.level = 12;
+    const w0 = HS.rackWatts(r), f = HS.buyFirewall(st, 'fw3', 'garage', r.id);
+    expect(f.rack).toBe(r.id);
+    expect(HS.usedU(r)).toBe(4 + 3);
+    expect(HS.rackWatts(r)).toBe(w0 + HS.cat('fw3').watts);
+    const y = HS.buyRackUps(st, r.id);
+    expect(y.u).toBe(8); expect(HS.usedU(r)).toBe(9);
+    expect(HS.moveDevice(st, y.id, 37)).toBe(true);
+    expect(HS.moveDevice(st, f.id, 36)).toBe(false);           // 3U does not fit under the rack UPS
+    run(st, 3);
+    expect(HS.fwPowered(st, f)).toBe(true);
+    // the big UPS dies: the rack UPS holds the rack, so servers and the firewall stay up
+    HS.infra(st, r.feeds[0]).broken = true; run(st, 2);
+    expect(r.hold).toBe(true);
+    expect(HS.powered(st, r, r.bays[0])).toBe(true);
+    expect(HS.fwPowered(st, f)).toBe(true);
+    run(st, HS.cat('rups1').batt + 5);
+    expect(r.hold).toBe(false);
+    expect(HS.powered(st, r, r.bays[0])).toBe(false);
+    expect(HS.fwPowered(st, f)).toBe(false);
+  });
+  it('old saves keep their servers and close the gaps', () => {
+    const { st, r } = wiredGarage();
+    const devs = r.bays.filter(Boolean), old = JSON.parse(JSON.stringify(st));
+    const q = old.racks[0], eight = Array(8).fill(null); q.bays.filter(Boolean).forEach((d, i) => { eight[i * 2] = d; }); q.bays = eight; delete q.gear; old.v = 2;
+    HS.migrate(old);
+    expect(old.v).toBe(3);
+    expect(q.bays.length).toBe(HS.RACK_U);
+    expect(q.bays.slice(0, 4).map(d => d.id)).toEqual(devs.map(d => d.id));
+    expect(HS.rackFreeU(q)).toBe(34);
+    run(old, 5);
+    expect(HS.rackStatus(old, q)).toBe('');
+  });
+  it('a rack kit may hold as much as fits in 38U', () => {
+    const st = HS.create({ seed: 5, money: 1e6 }); st.freeUnlock = true;
+    const many = { model: 'rack1', tor: 'tor1', bays: Array(39).fill({ m: 'web1', self: false }) };
+    expect(HS.orderKit(st, many, 'garage')).toBeNull();
+    const k = HS.orderKit(st, Object.assign({}, many, { bays: Array(20).fill({ m: 'web1', self: false }) }), 'garage');
+    run(st, 21);
+    const r = HS.placeKit(st, k.id, 'GA', 0);
+    expect(r.bays.filter(Boolean).length).toBe(20);
+    expect(r.bays[19]).toBeTruthy();
+  });
+});
+

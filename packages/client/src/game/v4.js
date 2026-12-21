@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { bake, baked, template } from './assets/bake.js';
 import { U, RACK, M as KM, LED, leds, box as kbox, rbox, cyl, paint, label as klabel, at, inst, G, pipe as kpipe } from './assets/kit.js';
-import { server, netSwitch, blank, SERVERS, CABLE } from './assets/it.js';
+import { server, netSwitch, firewall, blank, SERVERS, CABLE } from './assets/it.js';
 import { rackFrame, ZFACE, ZREAR, uY } from './assets/rack.js';
 import * as PLANT from './assets/plant.js';
 import * as YARD from './assets/yard.js';
@@ -47,12 +47,12 @@ export function installV4(C) {
   /** Slides the pulled-out server forward on its rails. */
   function tickPull(dt) { const id = C.pulled(); if (!id) { pull = { id: null, z: 0 }; return; } if (pull.id !== id) return; pull.z += (PULL - pull.z) * Math.min(1, dt * 5);
     Object.values(world.racks).forEach(w => w.g.children.forEach(c => { if (c.userData.pull === id) c.position.z = pull.z; })); }
-  const bayU = i => 1 + i * 4;
+  const bayU = i => 1 + i;   // r.bays[i] sits with its bottom edge at U(i+1)
   function rackSig(r) {
     const st = S(), sw = s => (s ? s.model + (s.broken ? 'x' : '') + s.ports.map(p => (p ? 1 : 0)).join('') + JSON.stringify(s.up || s.wired) : '-');
     return [r.model, r.face, r.blanks, sw(r.tor), sw(r.torB), sw(r.mgmt), r.feeds.join(), [0, 1].map(i => (HSx.feedLive(st, r, i) ? 1 : 0)).join(''), JSON.stringify(r.taps || {}),
       r.bays.map(d => (d ? d.model + (d.broken ? 'x' : '') + (d.buildLeft > 0 ? 'b' : '') + (d.hung ? 'h' : '') + (d.off ? 'o' : '') + (d.setup === false ? 's' : '') + d.psu + JSON.stringify(d.links || 0) + (d.mg ?? '_') + (d.parts.nic || 0) + (HSx.targetsOf(d).length ? 'a' : 'i') : '_')).join(','),
-      HSx.rackStatus(st, r) ? 0 : 1, r.hot ? 'h' : '', C.pulled() && r.bays.some(d => d && d.id === C.pulled()) ? 'P' + C.pulled() : ''].join('|');
+      JSON.stringify((r.gear || []).map(x => [x.id, x.u, x.broken ? 1 : 0, (st.fws.find(f => f.id === x.id) || {}).broken ? 1 : 0])), r.hold ? 'H' : '', HSx.rackStatus(st, r) ? 0 : 1, r.hot ? 'h' : '', C.pulled() && r.bays.some(d => d && d.id === C.pulled()) ? 'P' + C.pulled() : ''].join('|');
   }
   function buildRack(r) {
     const st = S(); C.drop((world.racks[r.id] || {}).g);
@@ -67,9 +67,15 @@ export function installV4(C) {
     const anySw = r.tor || r.torB || r.mgmt, side = W / 2 - 0.074, ports = {};
     ['A', 'B', 'M'].forEach(k => { const s = r[swKey(k)]; if (s) ports[k] = portPos(s.model, k); });
     // servers: bay i sits on rack unit 1 + 4i
+    const umap = HSx.uMap(r);
+    // firewalls and rack UPS units mounted in the rack
+    (r.gear || []).forEach(x => { const c = HSx.cat(x.model), n = HSx.uOf(x.model), y = uY(x.u), fw = c.kind === 'firewall' ? st.fws.find(f => f.id === x.id) : null;
+      const m = fw ? baked('fw:' + x.model, () => firewall(x.model)) : baked('rups', rackUpsModel); m.position.set(0, y, ZFACE); g.add(m);
+      const bad = fw ? fw.broken : x.broken, lit = C.box(0.006, 0.006, 0.003, C.led(bad ? '#ff3344' : !fw && r.hold ? '#ffb020' : '#33ff77'), 0.232, y + n * U - 0.012, ZFACE + 0.004, g); lit.userData.glow = 1; lit.userData.skip = true;
+      addHit(g, 0.45, n * U - 0.004, 0.02, 0, y + n * U / 2, ZFACE + 0.012, { kind: 'gear', id: x.id, rack: r.id, fw: !!fw }); });
     r.bays.forEach((d, i) => {
       const y0 = uY(bayU(i));
-      if (!d) { if (r.blanks) for (let k = 0; k < 4; k++) { const b = baked('blank', () => blank(1)); b.position.set(0, y0 + k * U, ZFACE); g.add(b); } return; }
+      if (!d) { if (r.blanks && !umap[i]) { const b = baked('blank', () => blank(1)); b.position.set(0, y0, ZFACE); g.add(b); } return; }
       const Sv = SERVERS[d.model], h = Sv.u * U, pulled = C.pulled() === d.id, tier = d.parts.nic || 0;
       const ok = online && !d.broken && !(d.buildLeft > 0) && d.setup !== false && !d.off && !d.hung && HSx.powered(st, r, d) && HSx.netOf(st, r, d).up;
       const opts = { seed: 1, speed: SPEEDS[tier], psu: d.psu, fault: !!d.broken, unpatched: !(d.links || []).some(Boolean) };
@@ -143,7 +149,8 @@ export function installV4(C) {
   function farRack(r) {
     const t = new THREE.Group(), bx = (w, h, d, m, x, y, z) => { const o = new THREE.Mesh(unitBox, m); o.scale.set(w, h, d); o.position.set(x, y, z); t.add(o); return o; };
     [-1, 1].forEach(sx => bx(0.02, H, D, farBody, sx * (W / 2 - 0.01), H / 2, 0)); bx(W, 0.03, D, farBody, 0, H - 0.015, 0); bx(W, 0.06, D, farBody, 0, 0.03, 0); [-1, 1].forEach(sx => [ZFACE + 0.01, ZREAR - 0.01].forEach(z => bx(0.02, H - 0.1, 0.02, farSw, sx * 0.235, H / 2, z)));
-    r.bays.forEach((d, i) => { if (!d) return; const Sv = SERVERS[d.model], h = Sv.u * U, y0 = uY(1 + i * 4);
+    (r.gear || []).forEach(x => { const n = HSx.uOf(x.model); bx(0.44, n * U - 0.003, 0.5, farSw, 0, uY(x.u) + n * U / 2, ZFACE - 0.25); });
+    r.bays.forEach((d, i) => { if (!d) return; const Sv = SERVERS[d.model], h = Sv.u * U, y0 = uY(bayU(i));
       bx(0.44, h - 0.003, Sv.depth, farBody, 0, y0 + h / 2, ZFACE - Sv.depth / 2); const f = C.plane(0.44, h - 0.003, C.faceMat(d.model), 0, y0 + h / 2, ZFACE + 0.002, t); f.userData.skip = true; });
     [['tor', 'A'], ['torB', 'B'], ['mgmt', 'M']].forEach(([key, k]) => { if (r[key]) bx(0.44, U - 0.004, 0.36, farSw, 0, uY(SW_U[k]) + U / 2, ZREAR + 0.18); });
     if (r.bays.some(d => d && (d.links || []).some(L => L))) bx(0.05, uY(39) - 0.2, 0.03, farCab, W / 2 - 0.074, (uY(39) + 0.2) / 2, ZREAR - 0.05);
@@ -153,6 +160,13 @@ export function installV4(C) {
     const near = d2 < lim * lim; if (near === w.near && w.far.visible === !near) return; w.near = near; w.far.visible = !near; w.detail.forEach(c => { c.visible = near; }); C.shadowDirty(); }
   /** Full detail for the racks around you, a cheap stand-in for the rest. */
   function tickLod() { const eye = C.eye(); Object.values(world.racks).forEach(w => lodOne(w, eye)); }
+  /** 2U rack-mount UPS: battery module with a small display and a row of charge lights. */
+  function rackUpsModel() { const g = new THREE.Group(), h = 2 * U - 0.002, dark = paint('#1d2024', { roughness: 0.5, metalness: 0.4 }), face = paint('#2a2e34', { roughness: 0.6 });
+    kbox(0.44, h, 0.6, dark, 0, h / 2, -0.3, g); kbox(0.482, h, 0.003, face, 0, h / 2, 0.0015, g);
+    kbox(0.07, 0.04, 0.002, paint('#0a1a12', { roughness: 0.3 }), -0.13, h / 2, 0.004, g); kbox(0.05, 0.006, 0.002, C.led('#33ff77'), -0.13, h / 2 + 0.006, 0.0055, g); kbox(0.03, 0.004, 0.002, C.led('#7fe3ff'), -0.14, h / 2 - 0.008, 0.0055, g);
+    for (let i = 0; i < 5; i++) kbox(0.012, 0.006, 0.002, C.led(i < 4 ? '#33ff77' : '#2b3a30'), -0.05 + i * 0.018, h / 2, 0.004, g);
+    for (let i = 0; i < 14; i++) kbox(0.004, h - 0.03, 0.002, dark, 0.06 + i * 0.011, h / 2, 0.004, g);
+    at(klabel('RACK UPS  3 kW', 0.09, 0.009, { color: '#c8cdd3', px: 256, size: 0.7 }), -0.13, h - 0.01, 0.0045, g); return g; }
   const refCache = {};
   function serverRef(model, tier) { const k = model + ':' + tier; if (!refCache[k]) { const s = server(model, { seed: 1, speed: SPEEDS[tier] }); refCache[k] = { nics: s.userData.nics.map(v => v.clone()), mgmt: s.userData.mgmt.clone() }; } return refCache[k]; }
 

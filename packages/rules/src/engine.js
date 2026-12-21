@@ -28,12 +28,12 @@ const root = {};
     tor2:   { kind: 'switch', name: 'ToR switch 32x 100G + 4 uplinks', price: 4200, lvl: 5, watts: 350, gbps: 100, ports: 32, life: 1800 },
     tor3:   { kind: 'switch', name: 'ToR switch 32x 800G + 4 uplinks', price: 16000, lvl: 10, watts: 650, gbps: 800, ports: 32, life: 2000 },
     mgmt1:  { kind: 'mgmt', name: 'Management switch 48x 1G', price: 400, lvl: 1, watts: 60, gbps: 1, ports: 48, life: 2200 },
-    web1:   { kind: 'server', app: 'W', name: 'Edge Web 1U', price: 1800, lvl: 1, iops: 5000, watts: 300, life: 1400 },
-    db1:    { kind: 'server', app: 'D', name: 'Vault DB 2U', price: 2600, lvl: 2, iops: 4000, watts: 380, life: 1500, nic: 0 },
-    gpu1:   { kind: 'server', app: 'G', name: 'Tensor Node 4U', price: 6500, lvl: 3, iops: 8000, watts: 900, life: 1100, nic: 1 },
-    sto1:   { kind: 'server', app: 'S', name: 'Disk Shelf 4U', price: 5200, lvl: 4, tb: 64, iops: 0, watts: 300, life: 1800, nic: 1 },
-    web2:   { kind: 'server', app: 'W', name: 'Edge Web Gen2 1U', price: 3900, lvl: 6, iops: 11000, watts: 380, life: 1700, nic: 1 },
-    gpu2:   { kind: 'server', app: 'G', name: 'Tensor Node Gen2 8U', price: 14000, lvl: 8, iops: 19000, watts: 1500, life: 1300, nic: 2 },
+    web1:   { kind: 'server', app: 'W', name: 'Edge Web 1U', u: 1, price: 1800, lvl: 1, iops: 5000, watts: 300, life: 1400 },
+    db1:    { kind: 'server', app: 'D', name: 'Vault DB 2U', u: 2, price: 2600, lvl: 2, iops: 4000, watts: 380, life: 1500, nic: 0 },
+    gpu1:   { kind: 'server', app: 'G', name: 'Tensor Node 4U', u: 4, price: 6500, lvl: 3, iops: 8000, watts: 900, life: 1100, nic: 1 },
+    sto1:   { kind: 'server', app: 'S', name: 'Disk Shelf 4U', u: 4, price: 5200, lvl: 4, tb: 64, iops: 0, watts: 300, life: 1800, nic: 1 },
+    web2:   { kind: 'server', app: 'W', name: 'Edge Web Gen2 1U', u: 1, price: 3900, lvl: 6, iops: 11000, watts: 380, life: 1700, nic: 1 },
+    gpu2:   { kind: 'server', app: 'G', name: 'Tensor Node Gen2 4U', u: 4, price: 14000, lvl: 8, iops: 19000, watts: 1500, life: 1300, nic: 2 },
     // power: UPS units feed racks (A/B PDUs); generators back up the grid; the reactor is prime power
     solar1: { kind: 'solar', name: 'Rooftop solar array 60 kW', price: 30000, lvl: 4, kw: 60, life: 99999 },
     batt1:  { kind: 'battery', name: 'Battery bank 200 kWh / 50 kW', price: 40000, lvl: 6, kw: 50, kwh: 200, life: 5000 },
@@ -57,9 +57,10 @@ const root = {};
     agg1:   { kind: 'netgear', name: 'Aggregation switch pair 40G', price: 4000, lvl: 2, life: 99999 },
     spine1: { kind: 'netgear', name: 'Spine switches 100G', price: 18000, lvl: 7, life: 99999 },
     spine2: { kind: 'netgear', name: 'Spine switches 400G', price: 50000, lvl: 10, life: 99999 },
-    fw1:    { kind: 'firewall', name: 'Edge firewall 2 Gbps', price: 3000, lvl: 2, gbps: 2, life: 2500 },
-    fw2:    { kind: 'firewall', name: 'Branch firewall 20 Gbps', price: 12000, lvl: 5, gbps: 20, life: 2800 },
-    fw3:    { kind: 'firewall', name: 'Datacenter firewall 100 Gbps', price: 45000, lvl: 9, gbps: 100, life: 3200 },
+    fw1:    { kind: 'firewall', name: 'Edge firewall 2 Gbps', u: 1, watts: 80, price: 3000, lvl: 2, gbps: 2, life: 2500 },
+    fw2:    { kind: 'firewall', name: 'Branch firewall 20 Gbps', u: 1, watts: 180, price: 12000, lvl: 5, gbps: 20, life: 2800 },
+    fw3:    { kind: 'firewall', name: 'Datacenter firewall 100 Gbps', u: 3, watts: 450, price: 45000, lvl: 9, gbps: 100, life: 3200 },
+    rups1:  { kind: 'rackups', name: 'Rack UPS 2U, 3 kW', u: 2, price: 900, lvl: 2, kw: 3, batt: 180, life: 2000 },
   };
 
   // Server parts. Tier 0 is what a server ships with. perf multiplies speed.
@@ -153,7 +154,18 @@ const root = {};
   const TECH_SALARY = 3;         // $ per second
   const POWER_RATE = 0.5;        // $ per kW per second of grid power
   const SLA_TERM = 2 * DAY, SLA_GRACE = 150;
-  const SLOTS_PER_RACK = 8;
+  // A rack is 42U. U39 to U42 are kept for ToR A, the cable manager, ToR B and the management switch,
+  // so servers and other rack gear share the 38U below. r.bays[i] holds the device whose bottom edge sits at U(i+1).
+  const RACK_UNITS = 42, RACK_U = 38, SLOTS_PER_RACK = RACK_U;
+  const uOf = m => cat(m).u || 1;
+  function uMap(r, skipId) { const m = Array(RACK_U).fill(null);
+    r.bays.forEach((d, i) => { if (!d || d.id === skipId) return; for (let k = 0; k < uOf(d.model) && i + k < RACK_U; k++) m[i + k] = d.id; });
+    (r.gear || []).forEach(x => { if (x.id === skipId) return; for (let k = 0; k < uOf(x.model) && x.u - 1 + k < RACK_U; k++) m[x.u - 1 + k] = x.id; });
+    return m; }
+  function fitsAt(r, i, n, skipId) { if (!(i >= 0) || i + n > RACK_U) return false; const m = uMap(r, skipId); for (let k = 0; k < n; k++) if (m[i + k]) return false; return true; }
+  function freeU(r, n, skipId) { const m = uMap(r, skipId); for (let i = 0; i + n <= RACK_U; i++) { let ok = true; for (let k = 0; k < n; k++) if (m[i + k]) { ok = false; i += k; break; } if (ok) return i; } return -1; }
+  const usedU = r => uMap(r).filter(Boolean).length;
+  const rackFreeU = r => RACK_U - usedU(r);
   const SEASONS = [
     { name: 'Spring', out: 16, cool: 0.9, cap: 1 }, { name: 'Summer', out: 33, cool: 1.25, cap: 0.9 },
     { name: 'Autumn', out: 14, cool: 0.85, cap: 1 }, { name: 'Winter', out: -2, cool: 0.55, cap: 1.05, free: true }];
@@ -165,7 +177,7 @@ const root = {};
   function create(opts) {
     opts = opts || {};
     return {
-      v: 2, failover: 'standby', spares: {}, orders: [], shelves: 1, jobs: [], bus: {}, labels: {}, t: 0, money: opts.money ?? 25000, xp: 0, level: 1, rep: 0, nextId: 1, pro: false,
+      v: 3, failover: 'standby', spares: {}, orders: [], shelves: 1, jobs: [], bus: {}, labels: {}, t: 0, money: opts.money ?? 25000, xp: 0, level: 1, rep: 0, nextId: 1, pro: false,
       zones: { GA: true }, extra: {}, licensed: {}, sp: 0, xpSeen: 0, contain: {}, sites: { garage: siteState(true, 'garage'), warehouse: siteState(false, 'warehouse'), hall: siteState(false, 'hall') }, upHist: [],
       racks: [], infra: [], customers: [], leads: CUSTOMERS.map(c => c.id), fws: [], optics: { s10: 0, q100: 0, q400: 0 },
       cables: [], kits: [], rules: [], attacks: [], projects: [], recurring: 0,
@@ -232,7 +244,7 @@ const root = {};
   function slotFree(st, zone, slot) { const z = ZONES.find(x => x.id === zone); return !!(z && st.zones[zone] && st.sites[z.site].open && slot < zoneSlots(st, zone)) && !st.racks.some(r => r.zone === zone && r.slot === slot); }
   function newRack(st, model, zone, slot) {
     const z = ZONES.find(x => x.id === zone);
-    return { id: id(st, 'R'), model, zone, site: zoneSite(zone), slot, bays: Array(SLOTS_PER_RACK).fill(null), tor: null, torB: null, mgmt: null, taps: {},
+    return { id: id(st, 'R'), model, zone, site: zoneSite(zone), slot, bays: Array(RACK_U).fill(null), gear: [], tor: null, torB: null, mgmt: null, taps: {},
       feeds: [], cool: null, net: [], netType: {}, temp: 22, hot: false, face: ROW_FACE[z.row], blanks: cat(model).blanks, label: zone + (slot + 1) };
   }
   function buyRack(st, zone, slot, model) {
@@ -321,15 +333,15 @@ const root = {};
   const selfPrice = m => Math.round(cat(m).price * SELF_COST);
   function installServer(st, rackId, model, bay, self, free) {
     const r = rack(st, rackId); if (!r || !unlocked(st, model)) return null;
-    if (bay == null) bay = r.bays.indexOf(null);
-    if (bay < 0 || r.bays[bay]) return null;
+    const n = uOf(model); if (bay == null) bay = freeU(r, n);
+    if (bay < 0 || !fitsAt(r, bay, n)) return null;
     if (!free && !spend(st, self ? selfPrice(model) : cat(model).price)) return null;
     const d = mkDevice(st, model, self); if (self) { d.buildLeft = BUILD_SECS; d.buildWhat = 'build'; } r.bays[bay] = d; return d;
   }
   const torModel = t => t === true ? 'tor1' : t;
   function kitPrice(cfg) { return cat(cfg.model).price + (cfg.tor ? cat(torModel(cfg.tor)).price : 0) + (cfg.torB ? cat(torModel(cfg.torB)).price : 0) + (cfg.mgmt ? cat('mgmt1').price : 0) + cfg.bays.reduce((a, b) => a + (b ? (b.self ? selfPrice(b.m) : cat(b.m).price) : 0), 0) + 150; }
   function orderKit(st, cfg, site) {
-    if (!unlocked(st, cfg.model) || cfg.bays.some(b => b && !unlocked(st, b.m))) return null;
+    if (!unlocked(st, cfg.model) || cfg.bays.some(b => b && !unlocked(st, b.m)) || cfg.bays.reduce((a, b) => a + (b ? uOf(b.m) : 0), 0) > RACK_U) return null;
     if (!spend(st, kitPrice(cfg))) return null;
     const k = { id: id(st, 'K'), cfg: JSON.parse(JSON.stringify(cfg)), site, readyAt: st.t + 20 }; st.kits.push(k);
     say(st, 'Rack kit ordered. Delivery to the loading dock in 20 s.'); return k;
@@ -339,7 +351,7 @@ const root = {};
     const r = newRack(st, k.cfg.model, zone, slot); r.blanks = true; st.racks.push(r);
     if (k.cfg.tor) r.tor = mkDevice(st, torModel(k.cfg.tor));
     if (k.cfg.torB) r.torB = mkDevice(st, torModel(k.cfg.torB)); if (k.cfg.mgmt) r.mgmt = mkDevice(st, 'mgmt1');
-    k.cfg.bays.forEach((b, i) => { if (b) installServer(st, r.id, b.m, i, b.self, true); });
+    k.cfg.bays.forEach(b => { if (b) installServer(st, r.id, b.m, null, b.self, true); });
     { const m = st.money, sp = st.ledger.spent; patchAll(st, r.id); st.money = m; st.ledger.spent = sp; }   // kit cables are in the box
     st.kits = st.kits.filter(x => x !== k); say(st, 'Rack kit unpacked into ' + r.label + ' (blanking panels included)', 'good'); return r;
   }
@@ -372,12 +384,35 @@ const root = {};
     if (model === 'spine2' && !S.gear.spine1) return false;
     if (!spend(st, cat(model).price)) return false; S.gear[model] = true; say(st, `${siteLabel(site)}: ${cat(model).name} installed`, 'good'); return true;
   }
-  function buyFirewall(st, model, site) {
+  function buyFirewall(st, model, site, rackId, u) {
     model = model || 'fw1'; site = site || 'garage';
+    const r = rackId ? rack(st, rackId) : null, nu = uOf(model); let at = -1;
+    if (rackId) { if (!r || r.site !== site) return null; at = u != null ? u - 1 : freeU(r, nu); if (!fitsAt(r, at, nu)) return null; }
     if (!unlocked(st, model) || !st.sites[site].open || st.fws.filter(f => f.site === site).length >= 2 || !spend(st, cat(model).price)) return null;
     const f = { id: id(st, 'F'), model, site, broken: false, age: 0 }; st.fws.push(f);
+    if (r) { f.rack = r.id; (r.gear = r.gear || []).push({ id: f.id, model, u: at + 1 }); }
     const n = st.fws.filter(x => x.site === site).length; say(st, n === 2 ? `${cat(model).name} added: HA pair, the standby takes over if one fails` : `${cat(model).name} online`, 'good'); return f;
   }
+  /** Mount a firewall that sits on the demarc wall into a rack (free), or take it back out. */
+  function mountFirewall(st, fid, rackId, u) { const f = st.fws.find(x => x.id === fid), r = rack(st, rackId); if (!f || !r || r.site !== f.site) return false; const n = uOf(f.model);
+    const at = u != null ? u - 1 : freeU(r, n, f.id); if (!fitsAt(r, at, n, f.id)) return false;
+    st.racks.forEach(q => { if (q.gear) q.gear = q.gear.filter(x => x.id !== f.id); });
+    f.rack = r.id; (r.gear = r.gear || []).push({ id: f.id, model: f.model, u: at + 1 }); say(st, `${cat(f.model).name} mounted in ${r.label} at U${at + 1}`, 'good'); return true; }
+  function buyRackUps(st, rackId, u, model) { model = model || 'rups1'; const r = rack(st, rackId), n = uOf(model); if (!r || !unlocked(st, model) || rackUps(r).length >= 2) return null;
+    const at = u != null ? u - 1 : freeU(r, n); if (!fitsAt(r, at, n) || !spend(st, cat(model).price)) return null;
+    const x = { id: id(st, 'Y'), model, u: at + 1, charge: 1, age: 0, broken: false }; (r.gear = r.gear || []).push(x); say(st, `${cat(model).name} mounted in ${r.label} at U${at + 1}`, 'good'); return x; }
+  /** Slide a server, firewall or rack UPS to another free spot in the same rack. u is the new bottom U (1 = lowest); leave it out for the lowest free space. */
+  function moveDevice(st, devId, u) {
+    for (const r of st.racks) {
+      const i = r.bays.findIndex(d => d && d.id === devId), gx = (r.gear || []).find(x => x.id === devId); if (i < 0 && !gx) continue;
+      const model = i >= 0 ? r.bays[i].model : gx.model, n = uOf(model), at = u != null ? Math.round(u) - 1 : freeU(r, n, devId);
+      if (!fitsAt(r, at, n, devId)) return false; if (i >= 0) { if (at === i) return true; const d = r.bays[i]; r.bays[i] = null; r.bays[at] = d; } else gx.u = at + 1;
+      say(st, `Moved ${cat(model).name} in ${r.label} to U${at + 1}`); return true; }
+    return false; }
+  /** Slide everything down so the free space sits together at the top. */
+  function compactRack(st, rackId) { const r = rack(st, rackId); if (!r) return false; const items = [];
+    r.bays.forEach((d, i) => d && items.push({ at: i, d })); (r.gear || []).forEach(x => items.push({ at: x.u - 1, x })); items.sort((a, b) => a.at - b.at);
+    r.bays = Array(RACK_U).fill(null); let p = 0; items.forEach(it => { const n = uOf((it.d || it.x).model); if (it.d) r.bays[p] = it.d; else it.x.u = p + 1; p += n; }); return true; }
   function unlockZone(st, zid) {
     const z = ZONES.find(z => z.id === zid); if (!z || st.zones[zid] || st.level < z.lvl || !st.sites[z.site].open) return false;
     if (!spend(st, z.price)) return false; st.zones[zid] = true; say(st, z.name + ' unlocked', 'good'); return true;
@@ -447,7 +482,8 @@ const root = {};
   }
   function dropLink(st, site, i) { const S = st.sites[site]; if (!S.isp[i]) return false; const L = S.isp.splice(i, 1)[0]; say(st, `Cancelled ${PROVIDERS[L.prov].name} ${L.gbps}G`); return true; }
   const siteCap = (st, site) => st.sites[site].isp.reduce((a, L) => a + (L.up ? L.gbps : 0), 0);
-  const fwUp = (st, site) => st.fws.filter(f => f.site === site && !f.broken);
+  const fwPowered = (st, f) => { if (!f.rack) return true; const r = rack(st, f.rack); return !!r && (feedLive(st, r, 0) || feedLive(st, r, 1)); };
+  const fwUp = (st, site) => st.fws.filter(f => f.site === site && !f.broken && fwPowered(st, f));
   const fwGbps = (st, site) => { const up = fwUp(st, site); return up.length ? Math.max(...up.map(f => cat(f.model).gbps)) : 0; };
   // racks over 4 at a site need aggregation, over 12 need spine
   function gearRackLimit(st, site) { const G = st.sites[site].gear; return G.spine1 || G.spine2 ? 999 : G.agg1 ? 12 : 4; }
@@ -549,7 +585,8 @@ const root = {};
 
   // ---- upkeep ---------------------------------------------------------
   function repairCost(model) { return Math.round(cat(model).price * 0.15); }
-  function findAny(st, did) { return device(st, did) || infra(st, did) || st.cores.find(c => c.id === did) || st.fws.find(f => f.id === did); }
+  function rackGear(st, did) { for (const r of st.racks) { const x = (r.gear || []).find(q => q.id === did && cat(q.model).kind === 'rackups'); if (x) return x; } return null; }
+  function findAny(st, did) { return device(st, did) || rackGear(st, did) || infra(st, did) || st.cores.find(c => c.id === did) || st.fws.find(f => f.id === did); }
   function repair(st, devId) {
     const d = findAny(st, devId); if (!d || !d.broken) return false;
     const cost = Math.round((d.model ? repairCost(d.model) : 400) * (d.diag ? 0.5 : 1)); if (!spend(st, cost)) return false; delete d.diag;
@@ -572,8 +609,18 @@ const root = {};
   function rackOf(st, did) { return st.racks.find(r => (r.tor && r.tor.id === did) || (r.torB && r.torB.id === did) || (r.mgmt && r.mgmt.id === did) || r.bays.some(d => d && d.id === did)); }
   const upsLive = u => !!u && !u.broken && !u.tripped && !u.out;
   // feeds: [A, B]. A dual-PSU server runs on either; a single-PSU server only on A.
-  const feedLive = (st, r, i) => upsLive(infra(st, r.feeds[i])) && !((r.taps || {})[i ? 'B' : 'A'] || {}).trip;
+  const rawFeed = (st, r, i) => upsLive(infra(st, r.feeds[i])) && !((r.taps || {})[i ? 'B' : 'A'] || {}).trip;
+  // a rack UPS that is holding the rack counts as a live A feed
+  const feedLive = (st, r, i) => rawFeed(st, r, i) || (i === 0 && !!r.hold);
   const liveFeeds = (st, r) => [0, 1].filter(i => feedLive(st, r, i)).map(i => infra(st, r.feeds[i]));
+  const rackUps = r => (r.gear || []).filter(x => cat(x.model).kind === 'rackups');
+  function tickRackUps(st, r) { const list = rackUps(r); if (!list.length) { r.hold = false; return; }
+    const fed = rawFeed(st, r, 0) || rawFeed(st, r, 1), was = r.hold;
+    const ok = list.filter(x => !x.broken && x.charge > 0), cap = ok.reduce((a, x) => a + cat(x.model).kw, 0);
+    if (fed) { r.hold = false; list.forEach(x => { if (!x.broken) x.charge = Math.min(1, x.charge + 1 / (cat(x.model).batt * 4)); }); return; }
+    r.hold = false; const kw = rackWatts(r) / 1000;   // measured with the hold off, so servers that are down do not count
+    if (r.feeds.some(f => f) && ok.length && kw <= cap) { r.hold = true; ok.forEach(x => { x.charge = Math.max(0, x.charge - 1 / cat(x.model).batt); }); if (!was) say(st, `Rack ${r.label}: feed lost, the rack UPS is holding it for a few minutes`, 'warn'); }
+    else if (was) say(st, `Rack ${r.label}: rack UPS is empty`, 'bad'); }
   function powered(st, r, d) { const A = feedLive(st, r, 0), B = feedLive(st, r, 1); return d && d.psu === 1 ? A : A || B; }
 
   // Why is a rack down? '' = online.
@@ -591,11 +638,12 @@ const root = {};
   }
   function devWatts(d) { if (!d || d.broken || d.off || (d.buildLeft > 0 && d.buildWhat !== 'reboot' && d.buildWhat !== 'setup')) return 0; return spec(d).watts * (0.35 + 0.65 * (d.util || 0)); }
   const swWatts = r => [r.tor, r.torB, r.mgmt].reduce((a, s) => a + (s && !s.broken ? cat(s.model).watts : 0), 0);
-  function rackWatts(r) { let w = swWatts(r); r.bays.forEach(d => { w += devWatts(d); }); return w; }
+  const gearWatts = (st, r) => (r.gear || []).reduce((a, x) => { const c = cat(x.model); if (c.kind !== 'firewall') return a; const f = st && st.fws.find(q => q.id === x.id); return a + (f && f.broken ? 0 : c.watts || 0); }, 0);
+  function rackWatts(r) { let w = swWatts(r) + gearWatts(null, r); r.bays.forEach(d => { w += devWatts(d); }); return w; }
   const rackWrong = r => r.face !== ROW_FACE[ZONES.find(x => x.id === r.zone).row];
   function rackHeat(st, r) { // heat kW this rack sheds, after airflow effects
-    const empty = r.bays.filter(d => !d).length, used = SLOTS_PER_RACK - empty;
-    const blank = r.blanks || !used ? 1 : 1 + 0.05 * empty;
+    const used = usedU(r), empty = RACK_U - used;
+    const blank = r.blanks || !used ? 1 : 1 + 0.4 * empty / RACK_U;
     const cont = st.contain[r.zone] ? 1 / 1.3 : 1;
     const fans = r.bays.reduce((a, d) => a + devWatts(d) * (1 - PARTS.fan[(d && d.parts && d.parts.fan) || 0].heat), 0);
     return (rackWatts(r) - fans) / 1000 * cat(r.model).heatMul * blank * (rackWrong(r) ? 1.4 : 1) * cont;
@@ -635,12 +683,12 @@ const root = {};
 
   // ---- the tick -------------------------------------------------------
   function tick(st) {
-    if (st.v !== 2) migrate(st);
+    if (st.v !== 3) migrate(st);
     st.t++; st.events = st.events || [];
     st.stats = st.stats || {}; if (!st.rs) st.rs = 7;
     const R = () => (st.rs = (Math.imul(st.rs, 1664525) + 1013904223) >>> 0) / 4294967296, fm = st.failMul || 1, SE = season(st), TR = traffic(st);
     tickEvents(st, R);
-    st.racks.forEach(r => r.bays.forEach((d, i) => { if (d && d.buildLeft > 0 && --d.buildLeft === 0) say(st, `${cat(d.model).name} in ${r.label} bay ${i + 1} ${{ upgrade: 'upgraded', reboot: 'rebooted', setup: 'set up and ready' }[d.buildWhat] || 'assembled'}`, d.buildWhat === 'reboot' ? 'info' : 'good'); }));
+    st.racks.forEach(r => r.bays.forEach((d, i) => { if (d && d.buildLeft > 0 && --d.buildLeft === 0) say(st, `${cat(d.model).name} in ${r.label} U${i + 1} ${{ upgrade: 'upgraded', reboot: 'rebooted', setup: 'set up and ready' }[d.buildWhat] || 'assembled'}`, d.buildWhat === 'reboot' ? 'info' : 'good'); }));
     tickYard(st);
     (st.kits || []).forEach(k => { if (st.t === k.readyAt) say(st, 'Rack kit delivered to the loading dock', 'good'); });
 
@@ -659,8 +707,8 @@ const root = {};
           gens.filter(g => !g.broken && !cat(g.model).prime && g.state === 'off').forEach(g => { g.state = 'starting'; g.startLeft = cat(g.model).start; }); } }
       else if (--S.grid.left <= 0) { S.grid.up = true; say(st, `${si.name}: grid power is back`, 'good'); st.events.push({ type: 'grid', site: si.id }); }
       upsList.forEach(u => u.load = 0);
-      st.racks.filter(r => r.site === si.id).forEach(r => { const live = [0, 1].filter(i => feedLive(st, r, i)); if (!live.length) return;
-        let w = swWatts(r), onA = 0; const aLive = live.includes(0);
+      st.racks.filter(r => r.site === si.id).forEach(r => { tickRackUps(st, r); const live = [0, 1].filter(i => rawFeed(st, r, i)); if (!live.length) return;
+        let w = swWatts(r) + gearWatts(st, r), onA = 0; const aLive = live.includes(0);
         r.bays.forEach(d => { if (!d) return; if (d.psu === 1) { if (aLive) onA += devWatts(d); } else w += devWatts(d); });
         live.forEach(i => { const kw = (w / live.length + (i === 0 ? onA : 0)) / 1000, k = i ? 'B' : 'A', tap = (r.taps || {})[k]; infra(st, r.feeds[i]).load += kw;
           if (tap && kw > TAPS[tap.t].kw) { tap.trip = true; say(st, `Rack ${r.label}: tap box ${k} tripped (${kw.toFixed(1)} of ${TAPS[tap.t].kw} kW). Fit a bigger tap box or move load.`, 'bad'); } }); });
@@ -752,10 +800,11 @@ const root = {};
 
     // 5. aging and failures (hot racks wear out twice as fast)
     const fail = (d, life, label) => { if (d.broken) return; d.age++; const p = 0.00012 * fm * (1 + 3 * Math.max(0, d.age / life - 0.6)) * (d.hotRun ? 2 : 1); if (R() < p) { d.broken = true; say(st, label + ' failed', 'bad'); st.events.push({ type: 'fail', id: d.id }); } };
-    st.racks.forEach(r => { if (r.tor) fail(r.tor, cat(r.tor.model).life, `ToR switch in ${r.label}`); if (r.torB) fail(r.torB, cat(r.torB.model).life, `Backup ToR switch in ${r.label}`); if (r.mgmt) fail(r.mgmt, cat(r.mgmt.model).life, `Management switch in ${r.label}`); r.bays.forEach((d, i) => { if (d) { d.hotRun = r.temp > 38; fail(d, cat(d.model).life, `${cat(d.model).name} in ${r.label} bay ${i + 1}`);
-      if (!d.broken && !d.hung && d.setup !== false && !d.off && R() < 0.00005 * fm) { d.hung = true; say(st, `${cat(d.model).name} in ${r.label} bay ${i + 1} stopped responding. It needs a reboot.`, 'bad'); } } }); });
+    st.racks.forEach(r => { if (r.tor) fail(r.tor, cat(r.tor.model).life, `ToR switch in ${r.label}`); if (r.torB) fail(r.torB, cat(r.torB.model).life, `Backup ToR switch in ${r.label}`); if (r.mgmt) fail(r.mgmt, cat(r.mgmt.model).life, `Management switch in ${r.label}`); r.bays.forEach((d, i) => { if (d) { d.hotRun = r.temp > 38; fail(d, cat(d.model).life, `${cat(d.model).name} in ${r.label} U${i + 1}`);
+      if (!d.broken && !d.hung && d.setup !== false && !d.off && R() < 0.00005 * fm) { d.hung = true; say(st, `${cat(d.model).name} in ${r.label} U${i + 1} stopped responding. It needs a reboot.`, 'bad'); } } }); });
     st.infra.forEach(x => fail(x, cat(x.model).life, `${cat(x.model).name} (${x.id})`));
     st.cores.forEach(c => fail(c, c.life, c.name));
+    st.racks.forEach(r => rackUps(r).forEach(x => fail(x, cat(x.model).life, `Rack UPS in ${r.label}`)));
     st.fws.forEach(f => { const was = f.broken; fail(f, cat(f.model).life, `${cat(f.model).name} at ${siteLabel(f.site)}`); if (!was && f.broken && fwUp(st, f.site).length) say(st, 'HA failover: the standby firewall took over', 'good'); });
     if (st.staff.techs) {
       st.techJobs = st.techJobs || [];
@@ -869,8 +918,8 @@ const root = {};
       if (r.torB && r.torB.broken) add('dev:' + r.torB.id, 'repair', `Backup ToR switch failed in ${r.label}`, r.site, 5);
       if (r.mgmt && r.mgmt.broken) add('dev:' + r.mgmt.id, 'repair', `Management switch failed in ${r.label}`, r.site, 6);
       Object.keys(r.taps || {}).forEach(k => { if (r.taps[k] && r.taps[k].trip) add('tap:' + r.id + k, 'power', `Rack ${r.label} tap box ${k} tripped`, r.site, 2); });
-      r.bays.forEach((d, i) => { if (d && d.hung && !d.broken) add('hung:' + d.id, 'repair', `${cat(d.model).name} not responding in ${r.label} bay ${i + 1}`, r.site, 3); });
-      r.bays.forEach((d, i) => { if (d && d.broken) add('dev:' + d.id, 'repair', `${cat(d.model).name} failed in ${r.label} bay ${i + 1}`, r.site, 4); });
+      r.bays.forEach((d, i) => { if (d && d.hung && !d.broken) add('hung:' + d.id, 'repair', `${cat(d.model).name} not responding in ${r.label} U${i + 1}`, r.site, 3); });
+      r.bays.forEach((d, i) => { if (d && d.broken) add('dev:' + d.id, 'repair', `${cat(d.model).name} failed in ${r.label} U${i + 1}`, r.site, 4); });
       if (r.hot) add('hot:' + r.id, 'heat', `Rack ${r.label} thermal shutdown`, r.site, 2);
     });
     st.infra.forEach(x => {
@@ -979,6 +1028,7 @@ const root = {};
       if (i >= 0) { const d = r.bays[i], v = sellValue(st, d); unpatchServer(st, d.id); unpatchMgmt(st, d.id); st.jobs = (st.jobs || []).filter(j => j.dev !== d.id); r.bays[i] = null; st.money += v; st.ledger.sold = (st.ledger.sold || 0) + v; say(st, `Sold ${cat(d.model).name} for $${v.toLocaleString()}`, 'good'); return v; }
       for (const key of ['tor', 'torB', 'mgmt']) if (r[key] && r[key].id === devId) { const T = r[key]; if (T.ports.some(p => p)) return 0; const v = sellValue(st, T); r[key] = null; syncNet(r); st.cables = st.cables.filter(c => !(c.rack === r.id && c.type === 'net' && (c.sw || 'A') === (key === 'torB' ? 'B' : 'A') && key !== 'mgmt')); st.money += v; say(st, `Sold the ${key === 'mgmt' ? 'management' : 'ToR'} switch for $${v.toLocaleString()}`, 'good'); return v; }
     }
+    for (const r of st.racks) { const gx = (r.gear || []).find(x => x.id === devId && cat(x.model).kind === 'rackups'); if (gx) { const v = sellValue(st, gx); r.gear = r.gear.filter(x => x !== gx); st.money += v; say(st, `Sold ${cat(gx.model).name} for $${v.toLocaleString()}`, 'good'); return v; } }
     const xi = st.infra.findIndex(x => x.id === devId);
     if (xi >= 0) { const x = st.infra[xi]; if (st.racks.some(r => r.feeds.includes(x.id) || r.cool === x.id) || Object.values(st.bus || {}).some(b => b.ups === x.id)) return 0; const v = sellValue(st, x); st.infra.splice(xi, 1); st.money += v; say(st, `Sold ${cat(x.model).name} for $${v.toLocaleString()}`, 'good'); return v; }
     return 0;
@@ -1000,7 +1050,7 @@ const root = {};
   function buyRefurb(st, qid, rackId, bay) {
     const q = (st.refurb || []).find(x => x.id === qid); const r = rack(st, rackId); if (!q || !r) return null; const c = cat(q.model); if (st.level < c.lvl) return null;
     if (c.kind === 'switch') { const key = !r.tor ? 'tor' : !r.torB ? 'torB' : null; if (!key || !spend(st, q.price)) return null; r[key] = mkDevice(st, q.model); r[key].age = Math.round(c.life * q.wear); r[key].refurb = true; }
-    else { if (bay == null) bay = r.bays.indexOf(null); if (bay < 0 || r.bays[bay] || !spend(st, q.price)) return null; const d = mkDevice(st, q.model, false); d.age = Math.round(c.life * q.wear); d.refurb = true; r.bays[bay] = d; }
+    else { if (bay == null) bay = freeU(r, uOf(q.model)); if (bay < 0 || !fitsAt(r, bay, uOf(q.model)) || !spend(st, q.price)) return null; const d = mkDevice(st, q.model, false); d.age = Math.round(c.life * q.wear); d.refurb = true; r.bays[bay] = d; }
     st.refurb = st.refurb.filter(x => x !== q); say(st, `Refurbished ${c.name} installed in ${r.label} (${Math.round(q.wear * 100)}% worn)`, 'good'); return true;
   }
 
@@ -1143,7 +1193,7 @@ const root = {};
     if (!z || !st.zones[zid] || !u || u.kind !== 'ups' || u.site !== z.site || (u.side || 'A') !== side) return false;
     if (st.bus[k]) { st.bus[k].ups = upsId; st.racks.forEach(r => { if (r.zone === zid && r.feeds[side === 'B' ? 1 : 0]) r.feeds[side === 'B' ? 1 : 0] = upsId; }); return true; }
     if (!spend(st, busPrice(zid))) return false; st.bus[k] = { ups: upsId }; say(st, `${z.name}: overhead busway ${side} hung, fed from ${upsId}`, 'good'); return true; }
-  const tapFor = r => { const kw = (swWatts(r) + r.bays.reduce((a, d) => a + (d ? spec(d).watts : 0), 0)) / 1000 * 1.25; const i = TAPS.findIndex(t => t.kw >= kw); return i < 0 ? TAPS.length - 1 : i; };
+  const tapFor = r => { const kw = (swWatts(r) + gearWatts(null, r) + r.bays.reduce((a, d) => a + (d ? spec(d).watts : 0), 0)) / 1000 * 1.25; const i = TAPS.findIndex(t => t.kw >= kw); return i < 0 ? TAPS.length - 1 : i; };
   // clip a tap box onto the busway above the rack and plug that side's power strip into it
   function tapRack(st, rackId, side, tier) { const r = rack(st, rackId); side = side === 'B' ? 'B' : 'A'; if (!r) return false; const b = st.bus[r.zone + ':' + side], i = side === 'B' ? 1 : 0; if (!b) return false;
     tier = tier == null ? Math.max(tapFor(r), 0) : +tier; if (!TAPS[tier]) return false; r.taps = r.taps || {}; const cur = r.taps[side];
@@ -1171,8 +1221,11 @@ const root = {};
   }
 
   // ---- old saves: bring a pre-v4 career up to date without taking anything away ----
+  // v3: racks fill by rack unit. Old racks had 8 fixed bays; their servers keep everything and slide down to close the gaps.
+  function migrateUnits(st) { st.racks.forEach(r => { r.gear = r.gear || []; if (r.bays.length === RACK_U) return; const devs = r.bays.filter(Boolean); r.bays = Array(RACK_U).fill(null); let p = 0;
+      devs.forEach(d => { const n = uOf(d.model); if (p + n <= RACK_U) { r.bays[p] = d; p += n; } }); }); st.v = 3; return st; }
   function migrate(st) {
-    if (st.v === 2) return st;
+    if (st.v === 3) return st; if (st.v === 2) return migrateUnits(st);
     st.failover = st.failover || 'standby'; st.spares = st.spares || {}; st.orders = st.orders || []; st.jobs = st.jobs || []; st.bus = st.bus || {}; st.labels = st.labels || {}; if (st.shelves == null) st.shelves = 1;
     const top = BREAKERS.length - 1;
     SITES.forEach(si => { const S = st.sites[si.id]; if (!S || S.pw) return; const side = () => Object.assign(pwSide(S.open ? TX.length - 1 : -1), S.open ? { bk: { util: top, gen: top }, run: { tx: true, gen: true }, ats: true } : {});
@@ -1189,7 +1242,7 @@ const root = {};
         if (d.setup == null) d.setup = true;
         if (d.mg === undefined) { d.mg = null; if (r.mgmt) { const p = r.mgmt.ports.indexOf(null); if (p >= 0) { r.mgmt.ports[p] = d.id; d.mg = p; } } } }); });
     st.customers.forEach(cu => { cu.legacy = true; });
-    st.v = 2; return st;
+    return migrateUnits(st);
   }
 
   // a brand-new career: an empty garage with a starter UPS and air handler inside, and a small pad outside with the
@@ -1216,7 +1269,7 @@ const root = {};
     weather, touMul, touName, sunFactor, problems, tickPager, claimTicket, tickEvents, scrubDdos, SCRUB_PRICE, ddosGbps, tickRfps, bidRfp, declineRfp, RIVAL,
     sellValue, sellDevice, tickMarket, buyRefurb, ACHIEVEMENTS, tickAchievements, ownPower, solarStats, careerStats, resumeIdle, newCareer, siteLabel, dedicate,
     // v4
-    migrate, HOT_SWAP, SHELF_PARTS, SHELF_PRICE, SHELF_MAX, PART_DELIVERY, TX, BREAKERS, TAPS, ATS_PRICE, ATS_LVL, SERVICE_PRICE, FUEL_PRICE, RUN_LEN, TANK_KW, MGMT_PATCH, SETUP_SECS, REBOOT_SECS, FAILOVER_SECS,
+    migrate, RACK_UNITS, RACK_U, uOf, uMap, fitsAt, freeU, usedU, rackFreeU, moveDevice, compactRack, buyRackUps, mountFirewall, rackUps, fwPowered, HOT_SWAP, SHELF_PARTS, SHELF_PRICE, SHELF_MAX, PART_DELIVERY, TX, BREAKERS, TAPS, ATS_PRICE, ATS_LVL, SERVICE_PRICE, FUEL_PRICE, RUN_LEN, TANK_KW, MGMT_PATCH, SETUP_SECS, REBOOT_SECS, FAILOVER_SECS,
     jackCount, sw, swUp, nicGbps, bestCable, linkGbps, patchJack, unpatchJack, patchMgmt, unpatchMgmt, mgmtUplink, netOf, bwNeed, netFactor, setFailover, managed, serverOp, setupAll, allSw, feedLive, liveFeeds, swWatts,
     spareKey, spareCount, shelfRoom, onOrder, buyShelf, orderPart, stockOrder, fitPart, spareValue, sellSpare, copySetup, doJob, cancelJobs,
     buyTransformer, setBreaker, runInfo, runPrice, buyRun, buyAts, throwLever, resetSide, busLen, busPrice, buyBusway, tapFor, tapRack, untapRack, resetTap, setLabel,

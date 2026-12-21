@@ -1,0 +1,948 @@
+// Hyperscale rules engine v3. Plain JS, no DOM. One tick = one game second.
+// Customer walls with per-app IOPS / TB targets, VLAN routes, service requests
+// (-25% income each), SLA contracts, hardware aging and A/B redundancy;
+// servers built from parts (CPU, RAM, drives, GPU, PSU) whose load drives
+// watts and heat; grid + UPS + generator power with A/B PDUs, a power bill
+// and PUE; hot/cold aisles, blanking panels, containment and cooling tiers;
+// ISPs, uplink tiers, cable and optic types, ToR/aggregation/spine switches,
+// firewall tiers with HA pairs and rules; VMs from level 4; Agent Ops.
+const root = {};
+{
+
+  const APPS = {
+    W: { name: 'Web', shape: 'hexagon', color: '#ffc928' },
+    D: { name: 'Database', shape: 'circle', color: '#3d8bff' },
+    G: { name: 'AI compute', shape: 'triangle', color: '#ff3fb4' },
+    S: { name: 'Storage', shape: 'square', color: '#2fe08a' },
+  };
+
+  // Hardware catalog. lvl = company level that unlocks it.
+  const CATALOG = {
+    rack1:  { kind: 'rack', name: 'Rack 42U open frame', price: 2000, lvl: 1, heatMul: 1.0, blanks: false, life: 99999 },
+    rack2:  { kind: 'rack', name: 'Rack 48U sealed, blanked', price: 4500, lvl: 5, heatMul: 0.8, blanks: true, life: 99999 },
+    tor1:   { kind: 'switch', name: 'ToR switch 48x 10G + 4 uplinks', price: 900, lvl: 1, watts: 150, gbps: 10, ports: 48, life: 1500 },
+    tor2:   { kind: 'switch', name: 'ToR switch 32x 100G + 4 uplinks', price: 4200, lvl: 5, watts: 350, gbps: 100, ports: 32, life: 1800 },
+    web1:   { kind: 'server', app: 'W', name: 'Edge Web 1U', price: 1800, lvl: 1, iops: 5000, watts: 300, life: 1400 },
+    db1:    { kind: 'server', app: 'D', name: 'Vault DB 2U', price: 2600, lvl: 2, iops: 4000, watts: 380, life: 1500 },
+    gpu1:   { kind: 'server', app: 'G', name: 'Tensor Node 4U', price: 6500, lvl: 3, iops: 8000, watts: 900, life: 1100 },
+    sto1:   { kind: 'server', app: 'S', name: 'Disk Shelf 4U', price: 5200, lvl: 4, tb: 64, iops: 0, watts: 300, life: 1800 },
+    web2:   { kind: 'server', app: 'W', name: 'Edge Web Gen2 1U', price: 3900, lvl: 6, iops: 11000, watts: 380, life: 1700 },
+    gpu2:   { kind: 'server', app: 'G', name: 'Tensor Node Gen2 8U', price: 14000, lvl: 8, iops: 19000, watts: 1500, life: 1300 },
+    // power: UPS units feed racks (A/B PDUs); generators back up the grid; the reactor is prime power
+    solar1: { kind: 'solar', name: 'Rooftop solar array 60 kW', price: 30000, lvl: 4, kw: 60, life: 99999 },
+    batt1:  { kind: 'battery', name: 'Battery bank 200 kWh / 50 kW', price: 40000, lvl: 6, kw: 50, kwh: 200, life: 5000 },
+    ups1:   { kind: 'ups', name: 'UPS 20 kW, 5 min battery', price: 2000, lvl: 1, kw: 20, batt: 300, life: 2400 },
+    ups2:   { kind: 'ups', name: 'UPS 80 kW, 8 min battery', price: 9000, lvl: 5, kw: 80, batt: 480, life: 3000 },
+    gen1:   { kind: 'gen', name: 'Diesel generator 30 kW', price: 2500, lvl: 1, kw: 30, fuelUse: 0.004, start: 12, life: 1600 },
+    gen2:   { kind: 'gen', name: 'Gas turbine 120 kW', price: 11000, lvl: 5, kw: 120, fuelUse: 0.003, start: 20, life: 2200 },
+    gen3:   { kind: 'gen', name: 'Micro reactor 400 kW', price: 60000, lvl: 10, kw: 400, fuelUse: 0, start: 0, prime: true, life: 6000 },
+    // cooling: dens = most kW one rack can shed on this gear; pue = cooling kW per kW of heat
+    air1:   { kind: 'cool', cls: 'Room air', name: 'CRAC air handler 10 kW', price: 1500, lvl: 1, kw: 10, dens: 8, pue: 0.45, life: 1500 },
+    air2:   { kind: 'cool', cls: 'Room air', name: 'Chiller + CRAH 35 kW', price: 9000, lvl: 5, kw: 35, dens: 10, pue: 0.35, life: 2400 },
+    row1:   { kind: 'cool', cls: 'In-row', name: 'In-row cooler 25 kW', price: 7000, lvl: 4, kw: 25, dens: 20, pue: 0.28, life: 2200 },
+    liq1:   { kind: 'cool', cls: 'Liquid', name: 'Liquid CDU 80 kW (direct-to-chip)', price: 24000, lvl: 8, kw: 80, dens: 60, pue: 0.15, liquid: true, life: 2600 },
+    imm1:   { kind: 'cool', cls: 'Immersion', name: 'Immersion tank 150 kW', price: 52000, lvl: 11, kw: 150, dens: 150, pue: 0.06, liquid: true, life: 3200 },
+    // site network gear and firewalls
+    agg1:   { kind: 'netgear', name: 'Aggregation switch pair 40G', price: 4000, lvl: 2, life: 99999 },
+    spine1: { kind: 'netgear', name: 'Spine switches 100G', price: 18000, lvl: 7, life: 99999 },
+    spine2: { kind: 'netgear', name: 'Spine switches 400G', price: 50000, lvl: 10, life: 99999 },
+    fw1:    { kind: 'firewall', name: 'Edge firewall 2 Gbps', price: 3000, lvl: 2, gbps: 2, life: 2500 },
+    fw2:    { kind: 'firewall', name: 'Branch firewall 20 Gbps', price: 12000, lvl: 5, gbps: 20, life: 2800 },
+    fw3:    { kind: 'firewall', name: 'Datacenter firewall 100 Gbps', price: 45000, lvl: 9, gbps: 100, life: 3200 },
+  };
+
+  // Server parts. Tier 0 is what a server ships with. perf multiplies speed.
+  const PARTS = {
+    cpu:  [{ n: '16-core CPU', perf: 1, w: 0, p: 0, l: 1 }, { n: '32-core CPU', perf: 1.5, w: 120, p: 900, l: 3 }, { n: '64-core CPU', perf: 2.1, w: 260, p: 2200, l: 6 }],
+    ram:  [{ n: '64 GB RAM', perf: 1, w: 0, p: 0, l: 1, vms: 2 }, { n: '256 GB RAM', perf: 1.15, w: 25, p: 600, l: 2, vms: 4 }, { n: '1 TB RAM', perf: 1.3, w: 60, p: 1800, l: 5, vms: 8 }],
+    disk: [{ n: '2x NVMe', s: '12x HDD', perf: 1, tb: 1, w: 0, p: 0, l: 1 }, { n: '8x NVMe', s: '24x HDD', perf: 1.4, tb: 1.5, w: 35, p: 800, l: 3 }, { n: '24x NVMe', s: '48x HDD', perf: 1.9, tb: 2, w: 80, p: 2100, l: 6 }],
+    gpu:  [{ n: 'GPUs as shipped', perf: 1, w: 0, p: 0, l: 1 }, { n: '+2 GPUs', perf: 1.8, w: 700, p: 6000, l: 6 }, { n: '+6 GPUs', perf: 3.2, w: 1800, p: 15000, l: 9 }],
+  };
+  const PSU_PRICE = 150, PART_SECS = 15, VM_LEVEL = 4;
+
+  // Network: providers, uplink tiers, cable types, optics.
+  const PROVIDERS = {
+    prairie:  { name: 'Prairie Broadband', kind: 'Cable', lvl: 1, tiers: [1, 10], out: 1.0, fee: { 1: 0.6, 10: 3 }, setup: { 1: 0, 10: 1500 }, note: 'Cheap and everywhere. Drops more often.' },
+    skylink:  { name: 'SkyLink Sat', kind: 'Satellite', lvl: 2, tiers: [1], out: 0.5, fee: { 1: 1.2 }, setup: { 1: 800 }, note: 'Backup that does not share ground lines.' },
+    summit:   { name: 'Summit Fiber', kind: 'Fiber', lvl: 3, tiers: [10, 40, 100], out: 0.4, fee: { 10: 2.5, 40: 8, 100: 18 }, setup: { 10: 3000, 40: 8000, 100: 20000 }, note: 'Solid fiber with good prices.' },
+    backbone: { name: 'Backbone One', kind: 'Carrier', lvl: 7, tiers: [100, 400], out: 0.15, fee: { 100: 15, 400: 50 }, setup: { 100: 25000, 400: 80000 }, sites: ['warehouse', 'hall'], note: 'Carrier-grade. Needs a building with a fiber entrance.' },
+  };
+  const TIERS = { 1: { lvl: 1, gear: null }, 10: { lvl: 2, gear: 'agg1' }, 40: { lvl: 4, gear: 'agg1' }, 100: { lvl: 7, gear: 'spine1' }, 400: { lvl: 10, gear: 'spine2' } };
+  const CABLES = {
+    cat6: { name: 'Cat6 copper', gbps: 10, price: 20, optic: null, color: '#3d8bff' },
+    dac:  { name: 'DAC twinax', gbps: 25, price: 45, optic: null, color: '#1b1f27' },
+    mmf:  { name: 'Multimode fiber OM4', gbps: 100, price: 90, optic: 'q100', color: '#22d3c5' },
+    smf:  { name: 'Single-mode fiber OS2', gbps: 400, price: 180, optic: 'q400', color: '#ffd400' },
+  };
+  const OPTICS = { s10: { name: 'SFP+ 10G', price: 40 }, q100: { name: 'QSFP28 100G', price: 250 }, q400: { name: 'QSFP-DD 400G', price: 900 } };
+  const ISP_OPTIC = { 1: null, 10: 's10', 40: 'q100', 100: 'q100', 400: 'q400' };
+
+  // Original customers. apps: [type, IOPS or TB]. reqs show up after signing. sla = uptime target %.
+  const CUSTOMERS = [
+    { id: 'c1', name: 'Pebble Pizza Co', rep: 0, pay: 1.0, sla: 99, apps: [['W', 20000]], reqs: [] },
+    { id: 'c2', name: 'Moonlight Memes', rep: 5, pay: 1.0, sla: 99, apps: [['W', 30000]], reqs: [{ kind: 'internet', app: 0 }] },
+    { id: 'c3', name: 'Gnome Garden Supply', rep: 10, pay: 1.05, sla: 99, apps: [['W', 25000], ['D', 16000]], reqs: [] },
+    { id: 'c4', name: 'CloudCuckoo Travel', rep: 20, pay: 1.1, sla: 99.9, apps: [['W', 40000], ['D', 24000]], reqs: [{ kind: 'subnet', app: 0, need: 20000 }, { kind: 'ssh', app: 1 }] },
+    { id: 'c5', name: 'Byte Me Bakery', rep: 30, pay: 1.1, sla: 99.9, apps: [['D', 32000], ['S', 128]], reqs: [{ kind: 'storage', app: 1 }] },
+    { id: 'c6', name: 'Robo Rodeo AI', rep: 40, pay: 1.2, sla: 99.9, apps: [['G', 48000], ['W', 20000]], reqs: [{ kind: 'internet', app: 1 }] },
+    { id: 'c7', name: 'Sneaky Socks Inc', rep: 55, pay: 1.2, sla: 99.99, apps: [['W', 60000], ['D', 40000]], reqs: [{ kind: 'subnet', app: 1, need: 20000 }, { kind: 'ssh', app: 0 }] },
+    { id: 'c8', name: 'Quantum Quiche', rep: 70, pay: 1.3, sla: 99.99, apps: [['G', 96000], ['S', 256], ['D', 40000]], reqs: [{ kind: 'storage', app: 1 }, { kind: 'internet', app: 0 }] },
+  ];
+
+  const AGENT_OPS = {
+    ecom:    { name: 'E-commerce agent', secs: 90, pay: 3200, recurring: 0, fail: 0.12, needG: 8000 },
+    content: { name: 'Content agent', secs: 60, pay: 2100, recurring: 0, fail: 0.15, needG: 8000, viral: 0.18 },
+    saas:    { name: 'SaaS agent', secs: 120, pay: 4600, recurring: 4, fail: 0.10, needG: 16000 },
+  };
+
+  const LEVEL_XP = [0, 0, 300, 800, 1600, 2800, 4500, 7000, 10000, 14000, 19000, 25000, 32000]; // index = level
+  const SITES = [
+    { id: 'garage', name: 'Garage', short: 'G', lvl: 1, price: 0 },
+    { id: 'warehouse', name: 'Old Warehouse', short: 'W', lvl: 3, price: 25000 },
+    { id: 'hall', name: 'Data Hall', short: 'H', lvl: 7, price: 150000 },
+  ];
+  // slots = floor you start with, max = floor you can grow to by buying 2 more slots at a time
+  const ZONES = [
+    { id: 'GA', site: 'garage', row: 0, name: 'Garage bay', slots: 4, max: 8, lvl: 1, price: 0 },
+    { id: 'GB', site: 'garage', row: 1, name: 'Garage back wall', slots: 2, max: 8, lvl: 2, price: 6000 },
+    { id: 'WA', site: 'warehouse', row: 0, name: 'Warehouse row A', slots: 6, max: 12, lvl: 3, price: 0 },
+    { id: 'WB', site: 'warehouse', row: 1, name: 'Warehouse row B', slots: 6, max: 12, lvl: 4, price: 12000 },
+    { id: 'HA', site: 'hall', row: 0, name: 'Hall row A', slots: 6, max: 14, lvl: 7, price: 0 },
+    { id: 'HB', site: 'hall', row: 1, name: 'Hall row B', slots: 6, max: 14, lvl: 8, price: 40000 },
+    { id: 'HC', site: 'hall', row: 2, name: 'Hall row C', slots: 6, max: 14, lvl: 10, price: 90000 },
+  ];
+  const FLOOR_STEP = 2;                                   // slots added per purchase
+  const FLOOR_BASE = { garage: 2500, warehouse: 6000, hall: 15000 };
+  const zoneSlots = (st, zid) => { const z = ZONES.find(x => x.id === zid); return z ? z.slots + ((st.extra || {})[zid] || 0) : 0; };
+  const floorPrice = (st, zid) => { const z = ZONES.find(x => x.id === zid); if (!z) return 0; const bought = ((st.extra || {})[zid] || 0) / FLOOR_STEP; return Math.round(FLOOR_BASE[z.site] * (1 + 0.5 * bought) / 100) * 100; };
+  const floorLeft = (st, zid) => { const z = ZONES.find(x => x.id === zid); return z ? z.max - zoneSlots(st, zid) : 0; };
+  // which way rack fronts should point, so rows 0 and 1 share a cold aisle and rows 1 and 2 share a hot aisle
+  const ROW_FACE = [1, -1, 1];
+  const CONTAIN_PRICE = 3000, CONTAIN_LVL = 3, BLANK_PRICE = 40;
+  const FIBER_PRICE = 8000;
+  const DAY = 600;               // one game day = 10 real minutes at 1x
+  const zoneSite = z => (ZONES.find(x => x.id === z) || {}).site;
+  const PAY_PER_KIOPS = 0.8;     // $ per 1,000 delivered IOPS per second
+  const PAY_PER_TB = 0.04;       // $ per TB per second
+  const SPOT_RATE = 0.2;         // idle servers rent at 20% of contract rate
+  const TECH_SALARY = 3;         // $ per second
+  const POWER_RATE = 0.5;        // $ per kW per second of grid power
+  const SLA_TERM = 2 * DAY, SLA_GRACE = 150;
+  const SLOTS_PER_RACK = 8;
+  const SEASONS = [
+    { name: 'Spring', out: 16, cool: 0.9, cap: 1 }, { name: 'Summer', out: 33, cool: 1.25, cap: 0.9 },
+    { name: 'Autumn', out: 14, cool: 0.85, cap: 1 }, { name: 'Winter', out: -2, cool: 0.55, cap: 1.05, free: true }];
+
+  function rng(seed) { let s = seed >>> 0 || 1; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+  const siteState = open => ({ open, fiber: 0, grid: { up: true, left: 0 }, isp: open ? [{ prov: 'prairie', gbps: 1, up: true, left: 0 }] : [], gear: {}, bill: 0, it: 0, fac: 0 });
+
+  function create(opts) {
+    opts = opts || {};
+    return {
+      t: 0, money: opts.money ?? 25000, xp: 0, level: 1, rep: 0, nextId: 1, pro: false,
+      zones: { GA: true }, extra: {}, licensed: {}, sp: 0, xpSeen: 0, contain: {}, sites: { garage: siteState(true), warehouse: siteState(false), hall: siteState(false) }, upHist: [],
+      racks: [], infra: [], customers: [], leads: CUSTOMERS.map(c => c.id), fws: [], optics: { s10: 0, q100: 0, q400: 0 },
+      cables: [], kits: [], rules: [], attacks: [], projects: [], recurring: 0,
+      staff: { techs: 0 }, log: [], ledger: { contracts: 0, spot: 0, agent: 0, spent: 0, salary: 0, power: 0, isp: 0, credits: 0 },
+      cores: SITES.flatMap(si => ['A', 'B'].map(k => ({ id: si.id + ':core' + k, site: si.id, name: si.name + ' core ' + k, broken: false, age: 0, life: 2600 }))),
+      rs: ((opts.seed ?? 7) >>> 0) || 1, events: [], stats: {}, tickets: [], rfps: [], rival: { name: 'NimbusCore', rep: 20, wins: 0 }, market: { G: 1, event: null, until: 0 }, trophies: {}, traffic: [], ddos: [],
+    };
+  }
+
+  const id = (st, p) => p + (st.nextId++);
+  // ids made by the clock (tickets, RFPs, events) use their own counter, so a player's action makes the same id on the client and the server
+  const sid = (st, p) => p + '_' + (st.sysId = (st.sysId || 0) + 1);
+  function say(st, msg, kind) { st.log.unshift({ t: st.t, msg, kind: kind || 'info' }); st.log.length = Math.min(st.log.length, 40); st.events.push({ type: 'log', msg, kind }); }
+  function spend(st, amt) { if (st.money < amt) return false; st.money -= amt; st.ledger.spent += amt; return true; }
+  function cat(k) { return CATALOG[k]; }
+  // Level 1 gear is in the starter kit. Everything else must be licensed in the Shop with money + XP once you reach its level.
+  // XP still counts toward your level when you spend it: spending uses the "XP to spend" pool (st.sp), never your level.
+  function licenseCost(k) { const [kind, slot, tier] = k.split(':');
+    if (kind === 'part') { const t = PARTS[slot][+tier]; return { money: Math.max(300, Math.round(t.p * 0.6 / 100) * 100), xp: t.l * 90, lvl: t.l }; }
+    const c = cat(k); return { money: Math.max(500, Math.round(c.price * 0.5 / 100) * 100), xp: c.lvl * 120, lvl: c.lvl }; }
+  const licensed = (st, k) => !!st.freeUnlock || !!(st.licensed || {})[k];
+  function unlocked(st, k) { const c = cat(k); return st.level >= c.lvl && (c.lvl <= 1 || licensed(st, k)); }
+  function partOk(st, slot, tier) { const t = PARTS[slot][tier]; return !!t && st.level >= t.l && (t.l <= 1 || tier === 0 || licensed(st, 'part:' + slot + ':' + tier)); }
+  function licenseState(st, k) { const lc = licenseCost(k); if (lc.lvl <= 1 || licensed(st, k)) return 'owned'; if (st.level < lc.lvl) return 'level'; if ((st.sp || 0) < lc.xp) return 'xp'; if (st.money < lc.money) return 'money'; return 'ready'; }
+  function buyLicense(st, k) {
+    if (licenseState(st, k) !== 'ready') return false; const lc = licenseCost(k);
+    if (!spend(st, lc.money)) return false; st.sp -= lc.xp; st.licensed = st.licensed || {}; st.licensed[k] = true;
+    const [kind, slot, tier] = k.split(':'); say(st, `Unlocked ${kind === 'part' ? PARTS[slot][+tier].n : cat(k).name}. It is in the Shop now.`, 'good'); return true;
+  }
+  // every lockable thing, for the Shop's Unlocks list
+  function licenseList() { return Object.keys(CATALOG).filter(k => cat(k).lvl > 1).concat(Object.keys(PARTS).flatMap(sl => PARTS[sl].map((t, i) => i > 0 && t.l > 1 ? 'part:' + sl + ':' + i : null).filter(Boolean))); }
+  function licenseUpTo(st, lvl, except) { licenseList().forEach(k => { if (licenseCost(k).lvl <= lvl && !(except || []).includes(k)) { st.licensed = st.licensed || {}; st.licensed[k] = true; } }); }
+  const siteLabel = s => SITES.find(x => x.id === s).name;
+
+  // ---- time of day, season, traffic ---------------------------------
+  const hourOf = st => (st.t % DAY) / DAY * 24;
+  const season = st => SEASONS[Math.floor(st.t / DAY / 3) % 4];
+  // traffic: quiet overnight, lunch bump, evening peak around 19:00
+  function traffic(st) { const h = hourOf(st); return Math.min(1, 0.45 + 0.4 * Math.max(0, Math.sin((h - 7) / 14 * Math.PI)) + 0.12 * Math.exp(-((h - 12.5) ** 2) / 2)); }
+
+  // ---- servers from parts ---------------------------------------------
+  function spec(d) {
+    const c = cat(d.model); if (c.kind !== 'server') return { iops: 0, tb: 0, watts: c.watts || 0, vms: 1 };
+    const p = d.parts || { cpu: 0, ram: 0, disk: 0, gpu: 0 };
+    const cpu = PARTS.cpu[p.cpu], ram = PARTS.ram[p.ram], disk = PARTS.disk[p.disk], gpu = PARTS.gpu[p.gpu];
+    let mult = 1;
+    if (c.app === 'W') mult = cpu.perf * ram.perf * (1 + (disk.perf - 1) * 0.2);
+    else if (c.app === 'D') mult = disk.perf * ram.perf * (1 + (cpu.perf - 1) * 0.3);
+    else if (c.app === 'G') mult = gpu.perf * (1 + (cpu.perf - 1) * 0.15) * (1 + (ram.perf - 1) * 0.3);
+    const watts = c.watts + cpu.w + ram.w + disk.w + (c.app === 'G' ? gpu.w : 0) + (d.psu === 2 ? 15 : 0);
+    return { iops: Math.round(c.iops * mult), tb: c.tb ? Math.round(c.tb * disk.tb) : 0, watts, vms: ram.vms };
+  }
+  const partSlots = d => cat(d.model).app === 'G' ? ['cpu', 'ram', 'disk', 'gpu'] : ['cpu', 'ram', 'disk'];
+  function partName(d, slot, tier) { const t = PARTS[slot][tier != null ? tier : (d.parts || {})[slot] || 0]; return slot === 'disk' && cat(d.model).app === 'S' ? t.s : t.n; }
+  function upgradePart(st, devId, slot) {
+    const d = device(st, devId); if (!d || d.broken || d.buildLeft > 0 || !PARTS[slot]) return false;
+    const next = (d.parts[slot] || 0) + 1, t = PARTS[slot][next]; if (!t || !partOk(st, slot, next)) return false;
+    if (!spend(st, t.p)) return false; d.parts[slot] = next; d.buildLeft = PART_SECS; d.buildWhat = 'upgrade';
+    say(st, `Fitting ${partName(d, slot)} (${PART_SECS} s offline)`); return true;
+  }
+  function addPsu(st, devId) { const d = device(st, devId); if (!d || d.psu === 2 || !spend(st, PSU_PRICE)) return false; d.psu = 2; say(st, 'Second power supply fitted. This server now rides through losing one PDU.', 'good'); return true; }
+
+  // ---- building -------------------------------------------------------
+  function slotFree(st, zone, slot) { const z = ZONES.find(x => x.id === zone); return !!(z && st.zones[zone] && st.sites[z.site].open && slot < zoneSlots(st, zone)) && !st.racks.some(r => r.zone === zone && r.slot === slot); }
+  function newRack(st, model, zone, slot) {
+    const z = ZONES.find(x => x.id === zone);
+    return { id: id(st, 'R'), model, zone, site: zoneSite(zone), slot, bays: Array(SLOTS_PER_RACK).fill(null), tor: null,
+      feeds: [], cool: null, net: [], netType: {}, temp: 22, hot: false, face: ROW_FACE[z.row], blanks: cat(model).blanks, label: zone + (slot + 1) };
+  }
+  function buyRack(st, zone, slot, model) {
+    model = model || 'rack1';
+    if (!unlocked(st, model) || !slotFree(st, zone, slot)) return null;
+    if (!spend(st, cat(model).price)) return null;
+    const r = newRack(st, model, zone, slot); st.racks.push(r); say(st, 'Placed rack ' + r.label);
+    return r;
+  }
+  function mkDevice(st, model, self) { const c = cat(model); const d = { id: id(st, 'd'), model, age: 0, broken: false, assign: null, vms: [], pool: 'shared', parts: { cpu: 0, ram: 0, disk: 0, gpu: 0 }, psu: self ? 1 : 2, util: 0, patch: null };
+    if (c.kind === 'switch') { d.ports = Array(c.ports).fill(null); d.up = [null, null, null, null]; } return d; }
+  // ---- port-level patching -------------------------------------------
+  // Each server NIC needs a patch cable into a ToR port. ToR uplink ports (U1-U4) patch into numbered core ports.
+  const CORE_PORTS = 32, PATCH = { cat6: 10, dac: 25 };
+  function patchServer(st, devId, port, ctype) {
+    ctype = ctype || 'cat6'; const r = rackOf(st, devId), d = device(st, devId); if (!r || !r.tor || !d || cat(d.model).kind !== 'server') return false;
+    if (port == null) port = r.tor.ports.indexOf(null); if (port < 0 || port >= r.tor.ports.length || r.tor.ports[port]) return false;
+    if (!spend(st, PATCH[ctype])) return false; if (d.patch != null) r.tor.ports[d.patch] = null;
+    r.tor.ports[port] = d.id; d.patch = port; d.nic = ctype; return true;
+  }
+  function unpatchServer(st, devId) { const r = rackOf(st, devId), d = device(st, devId); if (!r || !d || d.patch == null) return false; if (r.tor && r.tor.ports[d.patch] === d.id) r.tor.ports[d.patch] = null; d.patch = null; return true; }
+  function patchAll(st, rackId) { const r = rack(st, rackId); if (!r || !r.tor) return 0; let n = 0; r.bays.forEach(d => { if (d && d.patch == null && patchServer(st, d.id, null, cat(r.tor.model).gbps > 10 ? 'dac' : 'cat6')) n++; }); return n; }
+  function corePortFree(st, coreId, port) { return port >= 0 && port < CORE_PORTS && !st.racks.some(r => r.tor && r.tor.up.some(u => u && u.core === coreId && u.port === port)); }
+  const nextCorePort = (st, coreId) => { for (let p = 0; p < CORE_PORTS; p++) if (corePortFree(st, coreId, p)) return p; return -1; };
+  function syncNet(r) { r.net = []; r.netType = {}; if (r.tor) r.tor.up.forEach(u => { if (u && !r.net.includes(u.core)) { r.net.push(u.core); r.netType[u.core] = u.ctype; } }); }
+  // Prebuilt servers cost the catalog price and ship with dual PSUs. Self-built: 75%, single PSU, assembled on site.
+  const SELF_COST = 0.75, BUILD_SECS = 45;
+  const selfPrice = m => Math.round(cat(m).price * SELF_COST);
+  function installServer(st, rackId, model, bay, self, free) {
+    const r = rack(st, rackId); if (!r || !unlocked(st, model)) return null;
+    if (bay == null) bay = r.bays.indexOf(null);
+    if (bay < 0 || r.bays[bay]) return null;
+    if (!free && !spend(st, self ? selfPrice(model) : cat(model).price)) return null;
+    const d = mkDevice(st, model, self); if (self) { d.buildLeft = BUILD_SECS; d.buildWhat = 'build'; } r.bays[bay] = d; return d;
+  }
+  const torModel = t => t === true ? 'tor1' : t;
+  function kitPrice(cfg) { return cat(cfg.model).price + (cfg.tor ? cat(torModel(cfg.tor)).price : 0) + cfg.bays.reduce((a, b) => a + (b ? (b.self ? selfPrice(b.m) : cat(b.m).price) : 0), 0) + 150; }
+  function orderKit(st, cfg, site) {
+    if (!unlocked(st, cfg.model) || cfg.bays.some(b => b && !unlocked(st, b.m))) return null;
+    if (!spend(st, kitPrice(cfg))) return null;
+    const k = { id: id(st, 'K'), cfg: JSON.parse(JSON.stringify(cfg)), site, readyAt: st.t + 20 }; st.kits.push(k);
+    say(st, 'Rack kit ordered. Delivery to the loading dock in 20 s.'); return k;
+  }
+  function placeKit(st, kid, zone, slot) {
+    const k = st.kits.find(x => x.id === kid); if (!k || st.t < k.readyAt || !slotFree(st, zone, slot) || zoneSite(zone) !== k.site) return null;
+    const r = newRack(st, k.cfg.model, zone, slot); r.blanks = true; st.racks.push(r);
+    if (k.cfg.tor) r.tor = mkDevice(st, torModel(k.cfg.tor));
+    k.cfg.bays.forEach((b, i) => { if (b) { const d = installServer(st, r.id, b.m, i, b.self, true); if (d && r.tor) { r.tor.ports[i] = d.id; d.patch = i; d.nic = 'cat6'; } } });
+    st.kits = st.kits.filter(x => x !== k); say(st, 'Rack kit unpacked into ' + r.label + ' (blanking panels included)', 'good'); return r;
+  }
+  function installSwitch(st, rackId, model) {
+    model = model || 'tor1'; const r = rack(st, rackId); if (!r || !unlocked(st, model)) return null;
+    if (r.tor && r.tor.model === model) return null;
+    if (!spend(st, cat(model).price)) return null;
+    const old = r.tor; r.tor = mkDevice(st, model);
+    if (old) { old.ports.forEach((p, i) => { if (p && i < r.tor.ports.length) r.tor.ports[i] = p; else if (p) { const d = device(st, p); if (d) d.patch = null; } }); r.tor.up = old.up; }
+    return r.tor;
+  }
+  function fitBlanks(st, rackId) { const r = rack(st, rackId); if (!r || r.blanks || !spend(st, BLANK_PRICE)) return false; r.blanks = true; say(st, 'Blanking panels fitted in ' + r.label); return true; }
+  function turnRack(st, rackId) { const r = rack(st, rackId); if (!r || !spend(st, 100)) return false; r.face = -r.face; say(st, `Rack ${r.label} turned around`); return true; }
+  function buyContainment(st, zid) { const z = ZONES.find(x => x.id === zid); if (!z || st.contain[zid] || st.level < CONTAIN_LVL || !st.zones[zid] || !spend(st, CONTAIN_PRICE)) return false; st.contain[zid] = true; say(st, z.name + ': cold-aisle containment doors installed', 'good'); return true; }
+  function buyInfra(st, model, spot, site) {
+    site = site || 'garage';
+    if (!unlocked(st, model) || !st.sites[site].open) return null;
+    if (!spend(st, cat(model).price)) return null;
+    const c = cat(model);
+    const x = { id: id(st, { ups: 'U', gen: 'G', cool: 'C', solar: 'P', battery: 'B' }[c.kind]), model, kind: c.kind, age: 0, broken: false, tripped: false, fuel: 1, filter: 1, charge: c.kind === 'battery' ? 0.5 : 1, health: 1, state: c.prime ? 'run' : 'off', startLeft: 0, spot: spot || 0, site, load: 0 };
+    st.infra.push(x); say(st, 'Installed ' + c.name); return x;
+  }
+  function buyNetGear(st, site, model) {
+    const S = st.sites[site]; if (!S.open || !unlocked(st, model) || S.gear[model]) return false;
+    if (model === 'spine2' && !S.gear.spine1) return false;
+    if (!spend(st, cat(model).price)) return false; S.gear[model] = true; say(st, `${siteLabel(site)}: ${cat(model).name} installed`, 'good'); return true;
+  }
+  function buyFirewall(st, model, site) {
+    model = model || 'fw1'; site = site || 'garage';
+    if (!unlocked(st, model) || !st.sites[site].open || st.fws.filter(f => f.site === site).length >= 2 || !spend(st, cat(model).price)) return null;
+    const f = { id: id(st, 'F'), model, site, broken: false, age: 0 }; st.fws.push(f);
+    const n = st.fws.filter(x => x.site === site).length; say(st, n === 2 ? `${cat(model).name} added: HA pair, the standby takes over if one fails` : `${cat(model).name} online`, 'good'); return f;
+  }
+  function unlockZone(st, zid) {
+    const z = ZONES.find(z => z.id === zid); if (!z || st.zones[zid] || st.level < z.lvl || !st.sites[z.site].open) return false;
+    if (!spend(st, z.price)) return false; st.zones[zid] = true; say(st, z.name + ' unlocked', 'good'); return true;
+  }
+  function buyFloor(st, zid) {
+    const z = ZONES.find(x => x.id === zid); if (!z || !st.zones[zid] || !st.sites[z.site].open || floorLeft(st, zid) < FLOOR_STEP) return false;
+    if (!spend(st, floorPrice(st, zid))) return false;
+    st.extra = st.extra || {}; st.extra[zid] = (st.extra[zid] || 0) + FLOOR_STEP;
+    say(st, `${z.name}: floor extended to ${zoneSlots(st, zid)} rack slots`, 'good'); return true;
+  }
+  function buyOptic(st, kind, n) { n = n || 1; const o = OPTICS[kind]; if (!o || !spend(st, o.price * n)) return false; st.optics[kind] += n; return true; }
+  // Pro networking: optics come from your stock. Simple: their price is added to the cable or link.
+  function useOptics(st, kind, n) {
+    if (!kind) return true;
+    if (st.pro) { if (st.optics[kind] < n) return false; st.optics[kind] -= n; return true; }
+    return spend(st, OPTICS[kind].price * n);
+  }
+  const opticCost = (st, kind, n) => !kind || st.pro ? 0 : OPTICS[kind].price * n;
+
+  // Cables: power (rack -> UPS, A then B), cool (rack -> cooler), net (rack -> core A/B, with a cable type).
+  function cable(st, rackId, type, targetId, ctype, upPort, corePort) {
+    const r = rack(st, rackId); if (!r) return false;
+    if (type === 'power') { const u = infra(st, targetId); if (!u || u.kind !== 'ups' || u.site !== r.site || r.feeds.includes(targetId) || r.feeds.length >= 2) return false; if (!spend(st, 40)) return false; r.feeds.push(targetId); }
+    else if (type === 'cool') { const a = infra(st, targetId); if (!a || a.kind !== 'cool' || a.site !== r.site) return false; if (!spend(st, 40)) return false; r.cool = targetId; st.cables = st.cables.filter(c => !(c.rack === rackId && c.type === 'cool')); }
+    else if (type === 'net') {
+      ctype = ctype || 'cat6'; const C = CABLES[ctype]; if (!C) return false;
+      if (!r.tor || !st.cores.some(c => c.id === targetId && c.site === r.site)) return false;
+      const up = upPort != null ? upPort : r.tor.up.indexOf(null); if (up < 0 || up > 3 || r.tor.up[up]) return false;
+      const cp = corePort != null ? corePort : nextCorePort(st, targetId); if (!corePortFree(st, targetId, cp)) return false;
+      if (st.money < C.price + opticCost(st, C.optic, 2)) return false; if (!useOptics(st, C.optic, 2)) return false; spend(st, C.price);
+      r.tor.up[up] = { core: targetId, port: cp, ctype }; syncNet(r);
+      st.cables.push({ rack: rackId, type, to: targetId, ctype, up, port: cp }); return true;
+    } else return false;
+    st.cables.push({ rack: rackId, type, to: targetId, ctype: type === 'net' ? ctype : undefined });
+    return true;
+  }
+  function unplug(st, rackId, type, targetId) {
+    const r = rack(st, rackId); if (!r) return;
+    if (type === 'power') r.feeds = r.feeds.filter(f => f !== targetId); else if (type === 'cool') r.cool = null;
+    else if (r.tor) { const up = typeof targetId === 'number' ? targetId : r.tor.up.findIndex(u => u && u.core === targetId); if (up < 0 || !r.tor.up[up]) return; const u = r.tor.up[up]; r.tor.up[up] = null; syncNet(r);
+      st.cables = st.cables.filter(c => !(c.rack === rackId && c.type === 'net' && c.up === up)); return; }
+    st.cables = st.cables.filter(c => !(c.rack === rackId && c.type === type && (type === 'cool' || c.to === targetId)));
+  }
+
+  // ---- ISPs -------------------------------------------------------------
+  const hasGear = (S, g) => !g || S.gear[g] || (g === 'agg1' && (S.gear.spine1 || S.gear.spine2)) || (g === 'spine1' && S.gear.spine2);
+  function linkCheck(st, site, prov, gbps) {
+    const P = PROVIDERS[prov], S = st.sites[site], T = TIERS[gbps], why = [];
+    if (!P || !T || !P.tiers.includes(gbps)) return { ok: false, why: ['Not sold by this provider'] };
+    if (P.sites && !P.sites.includes(site)) why.push('Not available at this site');
+    if (st.level < P.lvl) why.push('Provider needs level ' + P.lvl);
+    if (st.level < T.lvl) why.push(gbps + 'G needs level ' + T.lvl);
+    if (!hasGear(S, T.gear)) why.push('Needs ' + cat(T.gear).name);
+    return { ok: !why.length, why };
+  }
+  function addLink(st, site, prov, gbps) {
+    const S = st.sites[site]; if (!S.open || S.isp.length >= 2) return false;
+    if (!linkCheck(st, site, prov, gbps).ok) return false;
+    const P = PROVIDERS[prov]; if (st.money < P.setup[gbps] + opticCost(st, ISP_OPTIC[gbps], 2)) return false;
+    if (!useOptics(st, ISP_OPTIC[gbps], 2)) return false; spend(st, P.setup[gbps]);
+    S.isp.push({ prov, gbps, up: true, left: 0 }); say(st, `${P.name} ${gbps}G lit at ${siteLabel(site)}`, 'good'); return true;
+  }
+  function upgradeLink(st, site, i, gbps) {
+    const L = st.sites[site].isp[i]; if (!L || gbps <= L.gbps || !linkCheck(st, site, L.prov, gbps).ok) return false;
+    const P = PROVIDERS[L.prov]; if (st.money < P.setup[gbps] + opticCost(st, ISP_OPTIC[gbps], 2)) return false; if (!useOptics(st, ISP_OPTIC[gbps], 2)) return false; spend(st, P.setup[gbps]);
+    L.gbps = gbps; say(st, `${P.name} upgraded to ${gbps}G`, 'good'); return true;
+  }
+  function dropLink(st, site, i) { const S = st.sites[site]; if (!S.isp[i]) return false; const L = S.isp.splice(i, 1)[0]; say(st, `Cancelled ${PROVIDERS[L.prov].name} ${L.gbps}G`); return true; }
+  const siteCap = (st, site) => st.sites[site].isp.reduce((a, L) => a + (L.up ? L.gbps : 0), 0);
+  const fwUp = (st, site) => st.fws.filter(f => f.site === site && !f.broken);
+  const fwGbps = (st, site) => { const up = fwUp(st, site); return up.length ? Math.max(...up.map(f => cat(f.model).gbps)) : 0; };
+  // racks over 4 at a site need aggregation, over 12 need spine
+  function gearRackLimit(st, site) { const G = st.sites[site].gear; return G.spine1 || G.spine2 ? 999 : G.agg1 ? 12 : 4; }
+
+  // ---- sites -----------------------------------------------------------
+  function siteGoals(st, sid) {
+    const online = site => st.racks.filter(r => r.site === site && !rackStatus(st, r)).length;
+    const up = st.upHist.length ? st.upHist.reduce((a, b) => a + b, 0) / st.upHist.length : 0;
+    if (sid === 'warehouse') return [
+      { label: 'Company level 3', ok: st.level >= 3 }, { label: '$25,000 to buy the lease', ok: st.money >= 25000 },
+      { label: '2 racks online in the Garage', ok: online('garage') >= 2 }, { label: '1 customer at 100%', ok: st.customers.some(c => c.apps.every(a => a.ok)) } ];
+    if (sid === 'hall') return [
+      { label: 'Company level 7', ok: st.level >= 7 }, { label: '$150,000 to buy the hall', ok: st.money >= 150000 },
+      { label: '8 racks online across sites', ok: st.racks.filter(r => !rackStatus(st, r)).length >= 8 }, { label: '99% uptime over the last day (' + (up * 100).toFixed(1) + '%)', ok: up >= 0.99 && st.upHist.length >= DAY } ];
+    return [];
+  }
+  function openSite(st, sid) {
+    const si = SITES.find(x => x.id === sid); if (!si || st.sites[sid].open) return false;
+    if (!siteGoals(st, sid).every(g => g.ok)) return false; if (!spend(st, si.price)) return false;
+    Object.assign(st.sites[sid], siteState(true), { fiber: st.sites[sid].fiber }); ZONES.filter(z => z.site === sid && !z.price).forEach(z => st.zones[z.id] = true);
+    say(st, si.name + ' is yours. Your other sites keep running.', 'good'); return true;
+  }
+  function buyFiber(st, sid) { const s2 = st.sites[sid]; if (!s2.open || s2.fiber >= 2 || !spend(st, FIBER_PRICE)) return false; s2.fiber++; say(st, `${siteLabel(sid)}: fiber backbone ${s2.fiber === 1 ? 'A' : 'B'} lit`, 'good'); return true; }
+
+  // ---- customers & network -------------------------------------------
+  function signCustomer(st, cid, site) {
+    site = site || 'garage';
+    const def = CUSTOMERS.find(c => c.id === cid); if (!def || !st.leads.includes(cid) || st.rep < def.rep) return null;
+    const n = (st.custN = (st.custN || 0) + 1);
+    const cu = { id: cid, name: def.name, pay: def.pay, signedAt: st.t, n, site,
+      apps: def.apps.map(([type, need], i) => ({ type, need, vlan: 100 + ((n * 37 + i * 211) % 800), net: `${[69, 172, 59, 48, 25][(n + i) % 5]}.${n * 3 + i}.${10 + i}.0/27`, delivered: 0, ok: false, subnet: false, ruleOk: false, sshOk: false })),
+      reqs: def.reqs.map(r => Object.assign({ open: false, done: false, appearAt: st.t + 90 }, r)), unmetFor: 0,
+      office: `203.0.113.${10 + n * 7}/32`,
+      sla: { target: def.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
+    st.customers.push(cu); st.leads = st.leads.filter(x => x !== cid);
+    say(st, `Signed ${def.name} (${cu.apps.map(a => APPS[a.type].name).join(', ')}) · SLA ${def.sla}% for ${SLA_TERM / DAY} days`, 'good');
+    return cu;
+  }
+  function serverIp(cu, appIdx, k) { return `10.${cu.n}.${(appIdx + 1) * 10}.${11 + k}`; }
+  const targetsOf = d => [d.assign, ...(d.vms || [])].filter(Boolean);
+  const servesApp = (d, cid, ai) => targetsOf(d).some(t => t !== 'agent' && t.cust === cid && t.app === ai);
+  // assign a device: target = {cust, app} | 'agent' | null (idle, rents on spot market)
+  function assign(st, devId, target, pool) {
+    const d = device(st, devId); if (!d) return false;
+    if (target && target !== 'agent') { const cu = st.customers.find(c => c.id === target.cust); if (!cu || !cu.apps[target.app]) return false; if (cu.apps[target.app].type !== cat(d.model).app) return false; }
+    if (target === 'agent' && cat(d.model).app !== 'G') return false;
+    d.assign = target; if (target === 'agent' || !target) d.vms = []; d.pool = pool || 'shared'; return true;
+  }
+  // VMs: from level 4 a server can be split across several customer apps (up to its RAM's VM count)
+  function addVM(st, devId, target) {
+    const d = device(st, devId); if (!d || st.level < VM_LEVEL || !d.assign || d.assign === 'agent') return false;
+    if (targetsOf(d).length >= spec(d).vms) return false;
+    const cu = st.customers.find(c => c.id === target.cust); if (!cu || !cu.apps[target.app] || cu.apps[target.app].type !== cat(d.model).app) return false;
+    if (servesApp(d, target.cust, target.app)) return false;
+    d.vms.push(target); return true;
+  }
+  function removeVM(st, devId, i) { const d = device(st, devId); if (!d || !d.vms[i]) return false; d.vms.splice(i, 1); return true; }
+  function autoAssignRack(st, rackId) {
+    const r = rack(st, rackId); let n = 0;
+    r.bays.forEach(d => { if (!d || d.assign) return; const ty = cat(d.model).app;
+      for (const cu of st.customers) { if (!reach(st, r.site, cu.site)) continue; const i = cu.apps.findIndex((a, k) => a.type === ty && supplyFor(st, cu, k, true, true) < a.need); if (i >= 0) { d.assign = { cust: cu.id, app: i }; d.pool = 'shared'; n++; return; } }
+    });
+    return n;
+  }
+  function createSubnet(st, cid, appIdx) { const cu = st.customers.find(c => c.id === cid); if (!cu) return false; cu.apps[appIdx].subnet = true; say(st, `Router: new subnet VLAN ${1000 + cu.n * 10 + appIdx} -> wall VLAN ${cu.apps[appIdx].vlan}`); return true; }
+
+  // ---- firewall rules ---------------------------------------------------
+  // rule: { site, action: 'allow'|'deny', proto: 'tcp'|'udp'|'any', port: number|'any', src: cidr|'any', dst: 'cust:app'|'any' }
+  function addRule(st, rule) {
+    if (!st.fws.some(f => f.site === rule.site)) return null;
+    const r = Object.assign({ id: id(st, 'r') }, rule); st.rules.push(r);
+    say(st, `Firewall ${siteLabel(rule.site)}: ${r.action.toUpperCase()} ${r.proto.toUpperCase()} ${r.port} from ${r.src} to ${r.dst === 'any' ? 'any' : r.dstName || r.dst}`);
+    st.attacks.filter(a => a.open && a.site === rule.site && r.action === 'deny' && r.src === a.src && (r.proto === 'any' || r.proto === a.proto)).forEach(a => { a.open = false; st.money += 1500; st.xp += 100; say(st, `Blocked the scan from ${a.src}: +$1,500`, 'good'); });
+    refreshRuleFlags(st); return r;
+  }
+  function removeRule(st, rid) { st.rules = st.rules.filter(r => r.id !== rid); refreshRuleFlags(st); }
+  function hasRule(st, site, w) { return st.rules.some(r => r.site === site && r.action === w.action && (r.proto === w.proto || r.proto === 'any') && (r.port === w.port || r.port === 'any') && (r.src === w.src || (r.src === 'any' && w.src === 'any')) && r.dst === w.dst); }
+  function refreshRuleFlags(st) {
+    st.customers.forEach(cu => cu.apps.forEach((a, i) => {
+      a.ruleOk = hasRule(st, cu.site, { action: 'allow', proto: 'tcp', port: 443, src: 'any', dst: cu.id + ':' + i });
+      a.sshOk = hasRule(st, cu.site, { action: 'allow', proto: 'tcp', port: 22, src: cu.office, dst: cu.id + ':' + i });
+    }));
+  }
+  function addRule443(st, cid, appIdx) { const cu = st.customers.find(c => c.id === cid); if (!cu) return false; return !!addRule(st, { site: cu.site, action: 'allow', proto: 'tcp', port: 443, src: 'any', dst: cid + ':' + appIdx, dstName: cu.name + ' app ' + appIdx }); }
+  function addRuleSsh(st, cid, appIdx) { const cu = st.customers.find(c => c.id === cid); if (!cu) return false; return !!addRule(st, { site: cu.site, action: 'allow', proto: 'tcp', port: 22, src: cu.office, dst: cid + ':' + appIdx, dstName: cu.name + ' app ' + appIdx }); }
+  function blockAttack(st, aid) { const a = st.attacks.find(x => x.id === aid); if (!a || !a.open) return false; return !!addRule(st, { site: a.site, action: 'deny', proto: a.proto, port: 'any', src: a.src, dst: 'any' }); }
+
+  // ---- AI products (Agent Ops) ----------------------------------------
+  function gpuAgentSupply(st) { let s = 0; eachOnline(st, (d) => { if (d.assign === 'agent') s += spec(d).iops; }); return s; }
+  function startProject(st, kind) {
+    const p = AGENT_OPS[kind]; if (!p) return null;
+    const busy = st.projects.filter(x => !x.done).reduce((a, x) => a + AGENT_OPS[x.kind].needG, 0);
+    if (gpuAgentSupply(st) - busy < p.needG) return null;
+    const pr = { id: id(st, 'P'), kind, left: p.secs, boost: 0, done: false, failed: false }; st.projects.push(pr);
+    say(st, 'Agent Ops: started ' + p.name); return pr;
+  }
+  function boostProject(st, pid, quality) { const p = st.projects.find(x => x.id === pid); if (p && !p.done) p.boost = Math.min(1, p.boost + quality * 0.5); }
+
+  // ---- upkeep ---------------------------------------------------------
+  function repairCost(model) { return Math.round(cat(model).price * 0.15); }
+  function findAny(st, did) { return device(st, did) || infra(st, did) || st.cores.find(c => c.id === did) || st.fws.find(f => f.id === did); }
+  function repair(st, devId) {
+    const d = findAny(st, devId); if (!d || !d.broken) return false;
+    const cost = d.model ? repairCost(d.model) : 400; if (!spend(st, cost)) return false;
+    d.broken = false; d.age = Math.round(d.age * 0.5); if (d.tripped !== undefined) d.tripped = false; say(st, 'Repaired ' + (d.model ? cat(d.model).name : d.name), 'good'); return true;
+  }
+  function replace(st, devId) { const d = findAny(st, devId); if (!d || !d.model) return false; if (!spend(st, Math.round(cat(d.model).price * 0.6))) return false; d.broken = false; d.age = 0; if (d.fuel !== undefined) { d.fuel = 1; d.filter = 1; d.tripped = false; d.health = 1; } say(st, 'Replaced ' + cat(d.model).name + ' with new stock', 'good'); return true; }
+  function refuel(st, gid) { const g = infra(st, gid); if (!g || g.kind !== 'gen' || !cat(g.model).fuelUse || !spend(st, Math.round((1 - g.fuel) * 300))) return false; g.fuel = 1; return true; }
+  function swapFilter(st, aid) { const a = infra(st, aid); if (!a || a.kind !== 'cool' || !spend(st, 60)) return false; a.filter = 1; return true; }
+  function swapBattery(st, uid) { const u = infra(st, uid); if (!u || u.kind !== 'ups' || !spend(st, Math.round(cat(u.model).price * 0.2))) return false; u.health = 1; say(st, 'Fresh battery strings in ' + uid, 'good'); return true; }
+  function resetBreaker(st, xid) { const x = infra(st, xid); if (!x || !x.tripped) return false; x.tripped = false; return true; }
+  const resetGenerator = resetBreaker;
+  function testGenerators(st, site) { const gs = st.infra.filter(g => g.site === site && g.kind === 'gen' && !g.broken && !cat(g.model).prime); gs.forEach(g => { g.state = 'starting'; g.startLeft = cat(g.model).start; g.test = 30 + cat(g.model).start; }); return gs.length > 0; }
+  function hireTech(st) { st.staff.techs++; say(st, 'Hired a technician ($' + TECH_SALARY + '/s)'); }
+
+  // ---- lookups --------------------------------------------------------
+  function rack(st, rid) { return st.racks.find(r => r.id === rid); }
+  function infra(st, iid) { return st.infra.find(x => x.id === iid); }
+  function device(st, did) { for (const r of st.racks) { if (r.tor && r.tor.id === did) return r.tor; for (const d of r.bays) if (d && d.id === did) return d; } return null; }
+  function rackOf(st, did) { return st.racks.find(r => (r.tor && r.tor.id === did) || r.bays.some(d => d && d.id === did)); }
+  const upsLive = u => !!u && !u.broken && !u.tripped && !u.out;
+  // feeds: [A, B]. A dual-PSU server runs on either; a single-PSU server only on A.
+  function powered(st, r, d) { const A = upsLive(infra(st, r.feeds[0])), B = upsLive(infra(st, r.feeds[1])); return d && d.psu === 1 ? A : A || B; }
+
+  // Why is a rack down? '' = online.
+  function rackStatus(st, r) {
+    if (!r.feeds.length) return 'No power cable';
+    if (!r.feeds.some(f => upsLive(infra(st, f)))) { const u = infra(st, r.feeds[0]); return u && u.tripped ? 'UPS tripped (overload)' : u && u.broken ? 'UPS failed' : 'Power lost (UPS battery empty)'; }
+    if (!r.cool) return 'No cooling line';
+    if (r.hot) return 'Thermal shutdown';
+    if (!r.tor) return 'No ToR switch'; if (r.tor.broken) return 'ToR switch failed';
+    if (!r.net.length) return 'No network uplink';
+    if (!r.net.some(n => !st.cores.find(c => c.id === n).broken)) return 'Uplink core down';
+    const order = st.racks.filter(x => x.site === r.site && x.net.length && x.tor && x.feeds.length && x.cool); const lim = gearRackLimit(st, r.site);
+    if (order.indexOf(r) >= lim) return lim === 4 ? 'Needs an aggregation switch (over 4 racks)' : 'Needs spine switches (over 12 racks)';
+    return '';
+  }
+  function devWatts(d) { if (!d || d.broken || d.buildLeft > 0) return 0; return spec(d).watts * (0.35 + 0.65 * (d.util || 0)); }
+  function rackWatts(r) { let w = 0; if (r.tor && !r.tor.broken) w += cat(r.tor.model).watts; r.bays.forEach(d => { w += devWatts(d); }); return w; }
+  const rackWrong = r => r.face !== ROW_FACE[ZONES.find(x => x.id === r.zone).row];
+  function rackHeat(st, r) { // heat kW this rack sheds, after airflow effects
+    const empty = r.bays.filter(d => !d).length, used = SLOTS_PER_RACK - empty;
+    const blank = r.blanks || !used ? 1 : 1 + 0.05 * empty;
+    const cont = st.contain[r.zone] ? 1 / 1.3 : 1;
+    return rackWatts(r) / 1000 * cat(r.model).heatMul * blank * (rackWrong(r) ? 1.4 : 1) * cont;
+  }
+  function eachOnline(st, fn) { st.racks.forEach(r => { if (rackStatus(st, r)) return; r.bays.forEach((d, i) => { if (d && !d.broken && !(d.buildLeft > 0) && d.patch != null && powered(st, r, d)) fn(d, r, i); }); }); }
+  function reach(st, a, b) { return a === b || (st.sites[a].fiber > 0 && st.sites[b].fiber > 0); }
+  // what one device gives one app: VMs split it evenly; rack and site network bottlenecks slow it
+  function supplyFor(st, cu, ai, includeOffline, raw) {
+    let s = 0; const a = cu.apps[ai], ty = a.type;
+    const add = (d, r) => { if (r && !reach(st, r.site, cu.site)) return; if (!servesApp(d, cu.id, ai)) return;
+      const sp = spec(d), n = Math.max(1, targetsOf(d).length); let v = (ty === 'S' ? sp.tb : sp.iops) / n;
+      if (!raw) { v *= (r.netF ?? 1) * (st.sites[r.site].netF ?? 1); if (a.ruleOk) v *= fwUp(st, cu.site).length ? (st.sites[cu.site].fwF ?? 1) : 0; }
+      s += v; };
+    if (includeOffline) st.racks.forEach(r => r.bays.forEach(d => d && add(d, r))); else eachOnline(st, add);
+    return Math.round(s);
+  }
+  function dedicatedFor(st, cu, ai) { let s = 0; eachOnline(st, (d, r) => { if (reach(st, r.site, cu.site) && d.assign && d.assign.cust === cu.id && d.assign.app === ai && d.pool === 'dedicated') s += spec(d).iops; }); return s; }
+
+  // move a customer's servers into a dedicated pool until the subnet request's IOPS are covered
+  function dedicate(st, cid, ai) {
+    const cu = st.customers.find(c => c.id === cid); if (!cu) return false; const rq = cu.reqs.find(r => r.app === +ai && r.kind === 'subnet'); if (!rq) return false;
+    let need = rq.need - dedicatedFor(st, cu, +ai);
+    st.racks.forEach(r => r.bays.forEach(d => { if (need > 0 && d && d.assign && d.assign.cust === cid && d.assign.app === +ai && d.pool !== 'dedicated') { d.pool = 'dedicated'; need -= spec(d).iops; } }));
+    return true;
+  }
+  function reqMet(st, cu, rq) {
+    const a = cu.apps[rq.app]; const fw = fwUp(st, cu.site).length > 0;
+    if (rq.kind === 'internet') return { route: a.subnet, rule: a.ruleOk, reach: fw, ok: a.subnet && a.ruleOk && fw };
+    if (rq.kind === 'ssh') return { rule: a.sshOk, reach: fw, ok: a.sshOk && fw };
+    if (rq.kind === 'subnet') { const ded = dedicatedFor(st, cu, rq.app); return { route: a.subnet, iops: ded, ok: a.subnet && ded >= rq.need }; }
+    if (rq.kind === 'storage') { return { tb: a.delivered, ok: a.delivered >= a.need }; }
+    return { ok: true };
+  }
+
+  function levelFor(xp) { let l = 1; for (let i = 1; i < LEVEL_XP.length; i++) if (xp >= LEVEL_XP[i]) l = i; return l; }
+
+  // ---- the tick -------------------------------------------------------
+  function tick(st) {
+    st.t++; st.events = st.events || [];
+    st.stats = st.stats || {}; if (!st.rs) st.rs = 7;
+    const R = () => (st.rs = (Math.imul(st.rs, 1664525) + 1013904223) >>> 0) / 4294967296, fm = st.failMul || 1, SE = season(st), TR = traffic(st);
+    tickEvents(st, R);
+    st.racks.forEach(r => r.bays.forEach((d, i) => { if (d && d.buildLeft > 0 && --d.buildLeft === 0) say(st, `${cat(d.model).name} in ${r.label} bay ${i + 1} ${d.buildWhat === 'upgrade' ? 'upgraded' : 'assembled'}`, 'good'); }));
+    (st.kits || []).forEach(k => { if (st.t === k.readyAt) say(st, 'Rack kit delivered to the loading dock', 'good'); });
+
+    // 1. server load: customer demand follows the time of day
+    st.racks.forEach(r => r.bays.forEach(d => { if (d) d.util = 0; }));
+    st.customers.forEach(cu => cu.apps.forEach((a, i) => { const sup = supplyFor(st, cu, i, true, true); const u = sup ? Math.min(1, a.need * TR / sup) : 0; a.util = u;
+      st.racks.forEach(r => r.bays.forEach(d => { if (d && servesApp(d, cu.id, i)) d.util = Math.min(1, d.util + u / Math.max(1, targetsOf(d).length)); })); }));
+    const agentBusy = st.projects.some(p => !p.done);
+    st.racks.forEach(r => r.bays.forEach(d => { if (!d) return; if (d.assign === 'agent') d.util = agentBusy ? 0.95 : 0.3; else if (!d.assign) d.util = 0.5; }));
+
+    // 2. power, per site: grid -> UPS (batteries) -> racks; generators start when the grid drops
+    SITES.forEach(si => {
+      const S = st.sites[si.id]; if (!S.open) return;
+      const gens = st.infra.filter(g => g.site === si.id && g.kind === 'gen'), upsList = st.infra.filter(u => u.site === si.id && u.kind === 'ups');
+      if (S.grid.up) { if (R() < 0.00035 * fm * (fm > 2 ? 2 : 1)) { S.grid.up = false; S.grid.left = 40 + Math.floor(R() * 80); say(st, `${si.name}: utility grid outage! UPS batteries are holding the load`, 'bad'); st.events.push({ type: 'blackout', site: si.id });
+          gens.filter(g => !g.broken && !cat(g.model).prime && g.state === 'off').forEach(g => { g.state = 'starting'; g.startLeft = cat(g.model).start; }); } }
+      else if (--S.grid.left <= 0) { S.grid.up = true; say(st, `${si.name}: grid power is back`, 'good'); st.events.push({ type: 'grid', site: si.id }); }
+      upsList.forEach(u => u.load = 0);
+      st.racks.filter(r => r.site === si.id).forEach(r => { const live = r.feeds.map(f => infra(st, f)).filter(upsLive); if (!live.length) return;
+        let w = r.tor && !r.tor.broken ? cat(r.tor.model).watts : 0; const A = infra(st, r.feeds[0]); let onA = 0;
+        r.bays.forEach(d => { if (!d) return; if (d.psu === 1) { if (upsLive(A)) onA += devWatts(d); } else w += devWatts(d); });
+        live.forEach(u => u.load += w / live.length / 1000); if (upsLive(A)) A.load += onA / 1000; });
+      const load = upsList.reduce((a, u) => a + u.load, 0);
+      gens.forEach(g => { if (g.broken) { g.state = 'off'; return; } const c = cat(g.model);
+        if (g.state === 'starting' && --g.startLeft <= 0) { if (g.fuel > 0) { g.state = 'run'; say(st, `${c.name} running${g.test ? ' (test)' : ''}`, 'good'); } else { g.state = 'off'; say(st, `${c.name} won't start: no fuel`, 'bad'); } }
+        if (g.test > 0 && --g.test === 0) { if (S.grid.up && !c.prime) g.state = 'off'; say(st, `Generator test passed: ${c.name}`, 'good'); }
+        if (S.grid.up && g.state === 'run' && !c.prime && !(g.test > 0)) g.state = 'off'; });
+      const running = gens.filter(g => g.state === 'run' && !g.broken && g.fuel > 0);
+      const genKw = running.reduce((a, g) => a + cat(g.model).kw, 0);
+      const supplyKw = S.grid.up ? Infinity : genKw;
+      running.forEach(g => { const c = cat(g.model); g.load = genKw ? Math.min(c.kw, load * c.kw / genKw) : 0; if (!S.grid.up || g.test > 0) g.fuel = Math.max(0, g.fuel - c.fuelUse * (0.3 + g.load / c.kw)); if (g.fuel <= 0 && c.fuelUse) { g.state = 'off'; say(st, c.name + ' ran out of fuel', 'bad'); } });
+      gens.filter(g => g.state !== 'run').forEach(g => g.load = 0);
+      const short = supplyKw >= load ? 0 : load ? 1 - supplyKw / load : 0;
+      upsList.forEach(u => { const c = cat(u.model); if (u.broken) return;
+        if (u.load > c.kw && !u.tripped) { u.tripped = true; say(st, `${u.id} tripped: ${u.load.toFixed(1)} of ${c.kw} kW`, 'bad'); }
+        if (short > 0 && !u.tripped) { u.charge = Math.max(0, u.charge - short / (c.batt * u.health)); u.health = Math.max(0.3, u.health - 0.00008); if (u.charge <= 0 && !u.out) { u.out = true; say(st, `${u.id} battery empty: its racks lost power`, 'bad'); } }
+        else { u.charge = Math.min(1, u.charge + 1 / (c.batt * 3)); if (u.out && u.charge > 0.05) { u.out = false; say(st, `${u.id} back on line`, 'good'); } }
+        u.health = Math.max(0.3, u.health - 0.00001); });
+      S.genKw = genKw; S.load = load; S.short = short;
+    });
+
+    // 3. cooling: hot/cold aisles, blanking panels, containment, rack density
+    const capMul = SE.cap * (fm > 2 && SE.name === 'Summer' ? 0.85 : 1);
+    st.infra.filter(a => a.kind === 'cool').forEach(a => {
+      const c = cat(a.model); const racks = st.racks.filter(r => r.cool === a.id);
+      const heats = racks.map(r => rackStatus(st, Object.assign({}, r, { hot: false })) ? 0 : rackHeat(st, r));
+      const heat = heats.reduce((s2, h) => s2 + h, 0);
+      const cap = a.broken ? 0 : c.kw * (c.liquid ? 1 : (0.4 + 0.6 * a.filter)) * capMul;
+      a.heat = heat; a.cap = cap;
+      if (!c.liquid) a.filter = Math.max(0, a.filter - 0.0006 * (0.5 + heat / c.kw));
+      const over = cap <= 0 ? 2 : heat / cap;
+      racks.forEach((r, k) => { r.dens = heats[k]; const dOver = heats[k] / c.dens; const o = Math.max(over, dOver); r.hotSpot = dOver > 1; const target = 20 + 16 * Math.min(o, 2.2) + (rackWrong(r) ? 3 : 0); r.temp += (target - r.temp) * 0.05; });
+    });
+    st.racks.forEach(r => {
+      if (!r.cool) r.temp += (48 - r.temp) * 0.05;
+      if (!r.hot && r.temp > 45) { r.hot = true; say(st, `Rack ${r.label} thermal shutdown at ${r.temp.toFixed(0)}°C${r.hotSpot ? ' (too dense for its cooling)' : ''}`, 'bad'); }
+      else if (r.hot && r.temp < 38) { r.hot = false; say(st, `Rack ${r.label} cooled down, back online`, 'good'); }
+    });
+
+    // 4. network: rack uplinks, site ISP links, firewalls, scans
+    SITES.forEach(si => { const S = st.sites[si.id]; if (!S.open) return;
+      S.isp.forEach(L => { const P = PROVIDERS[L.prov];
+        if (L.up && R() < 0.00025 * P.out * fm) { L.up = false; L.left = 30 + Math.floor(R() * 60); say(st, `${si.name}: ${P.name} link down`, 'bad'); }
+        else if (!L.up && --L.left <= 0) { L.up = true; say(st, `${si.name}: ${P.name} link restored`, 'good'); } });
+      let siteT = 0, pubT = 0;
+      st.racks.filter(r => r.site === si.id).forEach(r => { let t = 0, pub = 0;
+        r.bays.forEach(d => { if (!d || d.broken || d.buildLeft > 0) return; const s = spec(d); const g = (s.iops / 60000 + s.tb / 800) * (d.util || 0); t += g;
+          if (targetsOf(d).some(x => { if (x === 'agent') return false; const c = st.customers.find(y => y.id === x.cust); return c && c.apps[x.app] && c.apps[x.app].ruleOk; })) pub += g; });
+        const link = r.tor && !r.tor.broken ? r.tor.up.reduce((a, u) => a + (u && !st.cores.find(c => c.id === u.core).broken ? Math.min(CABLES[u.ctype].gbps, cat(r.tor.model).gbps * 4) : 0), 0) : 0;
+        r.gbps = t; r.link = link; r.netF = t > link && link > 0 ? link / t : 1; siteT += Math.min(t, link); pubT += pub * r.netF; });
+      siteT += ddosGbps(st, si.id);
+      const cap = siteCap(st, si.id); S.traffic = siteT; S.cap = cap; S.netF = siteT > cap ? (cap > 0 ? cap / siteT : 0) : 1;
+      const fg = fwGbps(st, si.id); S.pub = pubT; S.fwF = pubT > fg && fg > 0 ? fg / pubT : 1;
+      if (S.netF < 1 && !S.capWarn) { S.capWarn = true; say(st, `${si.name}: internet uplink full (${siteT.toFixed(1)} of ${cap} Gbps). Every customer here is slowed.`, 'warn'); } if (S.netF >= 1) S.capWarn = false;
+      const hasPub = st.customers.some(c => c.site === si.id && c.apps.some(a => a.ruleOk));
+      if (hasPub && st.fws.some(f => f.site === si.id) && !st.attacks.some(a => a.open && a.site === si.id) && R() < 0.0004 * fm) {
+        const a = { id: sid(st, 'A'), site: si.id, src: `198.51.${Math.floor(R() * 90) + 100}.0/24`, proto: R() < 0.5 ? 'tcp' : 'udp', open: true, at: st.t };
+        st.attacks.push(a); say(st, `${si.name}: port scan from ${a.src} (${a.proto.toUpperCase()}). Public customers -25% until you block it.`, 'bad'); }
+    });
+
+    // 5. aging and failures (hot racks wear out twice as fast)
+    const fail = (d, life, label) => { if (d.broken) return; d.age++; const p = 0.00012 * fm * (1 + 3 * Math.max(0, d.age / life - 0.6)) * (d.hotRun ? 2 : 1); if (R() < p) { d.broken = true; say(st, label + ' failed', 'bad'); st.events.push({ type: 'fail', id: d.id }); } };
+    st.racks.forEach(r => { if (r.tor) fail(r.tor, cat(r.tor.model).life, `ToR switch in ${r.label}`); r.bays.forEach((d, i) => { if (d) { d.hotRun = r.temp > 38; fail(d, cat(d.model).life, `${cat(d.model).name} in ${r.label} bay ${i + 1}`); } }); });
+    st.infra.forEach(x => fail(x, cat(x.model).life, `${cat(x.model).name} (${x.id})`));
+    st.cores.forEach(c => fail(c, c.life, c.name));
+    st.fws.forEach(f => { const was = f.broken; fail(f, cat(f.model).life, `${cat(f.model).name} at ${siteLabel(f.site)}`); if (!was && f.broken && fwUp(st, f.site).length) say(st, 'HA failover: the standby firewall took over', 'good'); });
+    if (st.staff.techs) {
+      st.techJobs = st.techJobs || [];
+      st.techJobs = st.techJobs.filter(j => { j.left--; if (j.left <= 0) { repair(st, j.id); return false; } return true; });
+      const brokenIds = [];
+      st.racks.forEach(r => { if (r.tor && r.tor.broken) brokenIds.push(r.tor.id); r.bays.forEach(d => d && d.broken && brokenIds.push(d.id)); });
+      st.infra.forEach(x => x.broken && brokenIds.push(x.id)); st.cores.forEach(c => c.broken && brokenIds.push(c.id)); st.fws.forEach(f => f.broken && brokenIds.push(f.id));
+      brokenIds.filter(i => !st.techJobs.some(j => j.id === i)).slice(0, st.staff.techs - st.techJobs.length).forEach(i => st.techJobs.push({ id: i, left: 20 }));
+      st.money -= TECH_SALARY * st.staff.techs; st.ledger.salary += TECH_SALARY * st.staff.techs;
+    }
+
+    // 6. customers: delivered vs needed, requests, SLA, income
+    let income = 0;
+    st.customers.slice().forEach(cu => {
+      let full = true, base = 0;
+      cu.apps.forEach((a, i) => { a.delivered = supplyFor(st, cu, i); a.ok = a.delivered >= a.need; if (!a.ok) full = false;
+        const got = Math.min(a.delivered, a.need); base += a.type === 'S' ? got * PAY_PER_TB : got / 1000 * PAY_PER_KIOPS; });
+      cu.reqs.forEach(rq => { if (!rq.open && !rq.done && st.t >= rq.appearAt) { rq.open = true; say(st, `${cu.name} opened a service request (-25% income until done)`, 'warn'); }
+        if (rq.open && reqMet(st, cu, rq).ok) { rq.open = false; rq.done = true; st.money += 2500; st.xp += 150; say(st, `${cu.name} request complete: +$2,500`, 'good'); } });
+      const open = cu.reqs.filter(r => r.open).length + (cu.apps.some(a => a.ruleOk) && st.attacks.some(x => x.open && x.site === cu.site) ? 1 : 0);
+      const pay = base * cu.pay * Math.max(0, 1 - 0.25 * open);
+      cu.rate = pay; income += pay;
+      if (full) { st.rep = Math.min(100, st.rep + 0.02); cu.unmetFor = 0; }
+      else { cu.unmetFor++; if (cu.unmetFor > 120) st.rep = Math.max(0, st.rep - 0.03); }
+      const S2 = cu.sla; if (st.t >= S2.start) { S2.totT++; if (full) S2.upT++; S2.income += pay;
+        if (S2.totT >= SLA_TERM) { const pct = S2.upT / S2.totT * 100;
+          if (pct >= S2.target) { S2.renewals++; cu.pay = +(cu.pay * 1.08).toFixed(3); st.rep = Math.min(100, st.rep + 3); st.money += 3000; st.xp += 250; say(st, `${cu.name} renewed: ${pct.toFixed(2)}% uptime beat the ${S2.target}% SLA. Pay +8%, +$3,000`, 'good'); }
+          else { const credit = Math.round(S2.income * 0.1); st.money -= credit; st.ledger.credits += credit; S2.misses++;
+            if (S2.misses >= 2) { say(st, `${cu.name} left: ${pct.toFixed(2)}% uptime missed the ${S2.target}% SLA. Service credit -$${credit.toLocaleString()}`, 'bad'); leave(st, cu); return; }
+            say(st, `${cu.name} SLA missed (${pct.toFixed(2)}% of ${S2.target}%). Service credit -$${credit.toLocaleString()}. Miss again and they leave.`, 'bad'); }
+          Object.assign(S2, { start: st.t, upT: 0, totT: 0, income: 0 }); } }
+    });
+    if (st.customers.length) { st.upHist.push(st.customers.every(c => c.apps.every(a => a.ok)) ? 1 : 0); if (st.upHist.length > DAY) st.upHist.shift(); }
+    st.ledger.contracts += income;
+    let spot = 0; eachOnline(st, d => { if (!d.assign && spec(d).iops) spot += spec(d).iops / 1000 * PAY_PER_KIOPS * SPOT_RATE; });
+    st.ledger.spot += spot;
+
+    // 7. power bill + PUE, ISP fees
+    let bill = 0, ispFee = 0;
+    SITES.forEach(si => { const S = st.sites[si.id]; if (!S.open) return;
+      const it = st.racks.filter(r => r.site === si.id && r.feeds.length).reduce((a, r) => a + rackWatts(r), 0) / 1000;
+      const cool = st.infra.filter(a => a.site === si.id && a.kind === 'cool').reduce((a, x) => a + (x.heat || 0) * cat(x.model).pue * SE.cool, 0);
+      const fac = it + cool + it * 0.05 + (st.infra.some(u => u.site === si.id && u.kind === 'ups') ? it * 0.04 : 0);
+      const prime = st.infra.filter(g => g.site === si.id && g.kind === 'gen' && cat(g.model).prime && g.state === 'run' && !g.broken).reduce((a, g) => a + cat(g.model).kw, 0);
+      const gridKw = S.grid.up ? ownPower(st, si, Math.max(0, fac - prime)) : 0;
+      S.it = it; S.cool = cool; S.fac = fac; S.pue = it > 0 ? fac / it : 0; S.bill = gridKw * POWER_RATE * touMul(st); S.gridKw = gridKw; bill += S.bill;
+      S.isp.forEach(L => ispFee += PROVIDERS[L.prov].fee[L.gbps]); });
+    st.money -= bill + ispFee; st.ledger.power += bill; st.ledger.isp += ispFee; st.lastBill = bill; st.lastIsp = ispFee;
+    const itAll = SITES.reduce((a, si) => a + (st.sites[si.id].it || 0), 0), facAll = SITES.reduce((a, si) => a + (st.sites[si.id].fac || 0), 0);
+    st.pue = itAll ? facAll / itAll : 0; st.pueHist = st.pueHist || []; if (itAll) { st.pueHist.push(st.pue); if (st.pueHist.length > DAY) st.pueHist.shift(); }
+
+    // 8. Agent Ops
+    let agent = st.recurring;
+    st.projects.forEach(p => { if (p.done) return; const def = AGENT_OPS[p.kind];
+      if (gpuAgentSupply(st) < def.needG) return;
+      p.left--; if (p.left <= 0) { p.done = true;
+        if (R() < def.fail * (1 - p.boost)) { p.failed = true; say(st, def.name + ' launch failed (try a boost next time)', 'bad'); }
+        else { let pay = def.pay * (1 + p.boost * 0.4); if (def.viral && R() < def.viral) { pay *= 3; say(st, def.name + ' went viral! x3', 'good'); }
+          agent += pay; st.recurring += def.recurring; st.xp += 120; say(st, `${def.name} launched: +$${Math.round(pay).toLocaleString()}`, 'good'); } } });
+    st.ledger.agent += agent;
+    st.money += income + spot + agent; st.lastIncome = income + spot + st.recurring; st.lastNet = st.lastIncome - bill - ispFee - TECH_SALARY * st.staff.techs;
+    st.xp += (income + spot) / 10;
+    if (st.xpSeen == null) st.xpSeen = st.xp; if (st.xp > st.xpSeen) { st.sp = (st.sp || 0) + st.xp - st.xpSeen; st.xpSeen = st.xp; }
+    const lv = levelFor(st.xp); if (lv > st.level) { st.level = lv; const n = licenseList().filter(k => licenseCost(k).lvl === lv).length; say(st, 'Company level ' + lv + '!' + (n ? ` ${n} new item${n > 1 ? 's' : ''} ready to unlock in the Shop` : '') + (lv === VM_LEVEL ? '. Hypervisor: servers can now host VMs for several customers' : ''), 'good'); st.events.push({ type: 'level', lv }); }
+    tickPager(st); tickRfps(st, R); tickMarket(st, R); tickAchievements(st);
+    return st;
+  }
+  function leave(st, cu) {
+    st.racks.forEach(r => r.bays.forEach(d => { if (!d) return; d.vms = (d.vms || []).filter(t => t.cust !== cu.id); if (d.assign && d.assign !== 'agent' && d.assign.cust === cu.id) d.assign = d.vms.shift() || null; }));
+    st.customers = st.customers.filter(c => c !== cu); if (CUSTOMERS.some(c => c.id === cu.id) && !st.leads.includes(cu.id)) st.leads.push(cu.id); st.rep = Math.max(0, st.rep - 8);
+  }
+
+  function companyValue(st) { let v = st.money; st.racks.forEach(r => { v += cat(r.model).price * 0.5; r.bays.forEach(d => d && (v += cat(d.model).price * 0.5)); }); st.infra.forEach(x => v += cat(x.model).price * 0.5); SITES.forEach(si => { if (st.sites[si.id].open) v += si.price; }); return Math.round(v); }
+  function score(st) { const worth = st.money + st.racks.length * 1000; return Math.round(worth / 10 + st.rep * 50 + st.customers.reduce((a, c) => a + c.reqs.filter(r => r.done).length, 0) * 300); }
+  const avgPue = st => st.pueHist && st.pueHist.length ? st.pueHist.reduce((a, b) => a + b, 0) / st.pueHist.length : 0;
+
+
+  // ====================================================================
+  // Build additions (Cade 2026-12-21): pager tickets, traffic events, RFP
+  // bidding against a rival, used-gear market, solar + battery + time-of-day
+  // power rates, achievements. Everything here is called from tick() or is
+  // a player action the server runs.
+  // ====================================================================
+  const RIVAL = 'NimbusCore';
+  const NAME_A = ['Pebble', 'Moonlight', 'Gnome', 'Byte', 'Robo', 'Sneaky', 'Quantum', 'Tidal', 'Maple', 'Comet', 'Pixel', 'Rusty', 'Velvet', 'Echo', 'Lucky', 'Polar', 'Sunny', 'Juniper', 'Rocket', 'Cosmo'];
+  const NAME_B = ['Pizza Co', 'Memes', 'Garden Supply', 'Bakery', 'Rodeo AI', 'Socks Inc', 'Labs', 'Streaming', 'Credit Union', 'Games', 'Health', 'Logistics', 'Travel', 'Robotics', 'Music', 'News', 'Shoes', 'Analytics'];
+  const HRS = 24 / DAY; // game hours per tick
+  const RFP_EVERY = 150, RFP_LIFE = 420, RFP_MAX = 4;
+
+  // ---- weather and time of day (shared with the client's sky) ----
+  function weather(st, site) {
+    const sn = season(st).name, day = Math.floor(st.t / DAY), S = st.sites[site || 'garage'], storm = !!(S && S.open && !S.grid.up);
+    if (sn === 'Winter') return { name: 'Snow', icon: '❄', rain: 0, snow: 1, cloud: 0.6, storm: false };
+    if (storm) return { name: 'Storm', icon: '⛈', rain: 1, snow: 0, cloud: 0.9, storm: true };
+    if ((day * 37 + 3) % 5 === 0) return { name: 'Rain', icon: '🌧', rain: 0.7, snow: 0, cloud: 0.7, storm: false };
+    return { name: day % 3 === 1 ? 'Cloudy' : 'Clear', icon: day % 3 === 1 ? '☁' : '☀', rain: 0, snow: 0, cloud: day % 3 === 1 ? 0.45 : 0, storm: false };
+  }
+  const sunFactor = st => { const h = hourOf(st); return h < 6 || h > 18 ? 0 : Math.sin((h - 6) / 12 * Math.PI); };
+  // grid price by hour: cheap at night, peak in the late afternoon and evening
+  const touMul = st => { const h = hourOf(st); return h < 6 ? 0.6 : h >= 16 && h < 21 ? 1.6 : 1.0; };
+  const touName = st => { const m = touMul(st); return m < 1 ? 'Night rate' : m > 1 ? 'Peak rate' : 'Day rate'; };
+
+  // ---- pager tickets: every problem gets a ticket with a response clock ----
+  function problems(st) {
+    const out = [];
+    const add = (key, kind, label, site, mins) => out.push({ key, kind, label, site, mins });
+    st.racks.forEach(r => {
+      if (r.tor && r.tor.broken) add('dev:' + r.tor.id, 'repair', `ToR switch failed in ${r.label}`, r.site, 3);
+      r.bays.forEach((d, i) => { if (d && d.broken) add('dev:' + d.id, 'repair', `${cat(d.model).name} failed in ${r.label} bay ${i + 1}`, r.site, 4); });
+      if (r.hot) add('hot:' + r.id, 'heat', `Rack ${r.label} thermal shutdown`, r.site, 2);
+    });
+    st.infra.forEach(x => {
+      if (x.broken) add('dev:' + x.id, 'repair', `${cat(x.model).name} (${x.id}) failed`, x.site, 3);
+      else if (x.tripped) add('trip:' + x.id, 'power', `${x.id} breaker tripped`, x.site, 2);
+      else if (x.kind === 'gen' && x.fuel < 0.2 && cat(x.model).fuelUse) add('fuel:' + x.id, 'power', `${x.id} fuel low`, x.site, 6);
+      else if (x.kind === 'cool' && x.filter < 0.25 && !cat(x.model).liquid) add('filter:' + x.id, 'cooling', `${x.id} filter clogged`, x.site, 6);
+    });
+    st.cores.forEach(c => { if (c.broken && st.sites[c.site].open) add('dev:' + c.id, 'repair', `${c.name} down`, c.site, 2); });
+    st.fws.forEach(f => { if (f.broken) add('dev:' + f.id, 'repair', `${cat(f.model).name} failed`, f.site, 4); });
+    st.attacks.filter(a => a.open).forEach(a => add('atk:' + a.id, 'security', `Port scan from ${a.src}`, a.site, 4));
+    (st.ddos || []).filter(a => a.open).forEach(a => add('ddos:' + a.id, 'security', `DDoS on ${siteLabel(a.site)}: ${a.gbps} Gbps of junk`, a.site, 3));
+    st.customers.forEach(cu => cu.reqs.forEach((rq, i) => { if (rq.open) add('req:' + cu.id + ':' + i, 'customer', `${cu.name}: ${rq.kind === 'internet' ? 'open TCP 443' : rq.kind === 'subnet' ? 'dedicated subnet' : rq.kind === 'ssh' ? 'SSH from office' : 'storage'} request`, cu.site, 8); }));
+    return out;
+  }
+  function tickPager(st) {
+    st.tickets = st.tickets || []; st.stats = st.stats || {}; const now = problems(st), keys = new Set(now.map(p => p.key));
+    now.forEach(p => { if (!st.tickets.some(t => t.key === p.key && !t.closed)) {
+      const t = { id: sid(st, 'T'), key: p.key, kind: p.kind, label: p.label, site: p.site, opened: st.t, due: st.t + p.mins * 60, claimedBy: null, closed: false };
+      st.tickets.push(t); st.events.push({ type: 'page', ticket: t.id, msg: t.label, site: t.site }); } });
+    st.tickets.forEach(t => {
+      if (t.closed) return;
+      if (!keys.has(t.key)) { t.closed = true; t.closedAt = st.t; const ontime = st.t <= t.due;
+        if (ontime) { st.xp += 40; st.rep = Math.min(100, st.rep + 0.4); st.stats.ticketsOnTime = (st.stats.ticketsOnTime || 0) + 1; }
+        else st.stats.ticketsLate = (st.stats.ticketsLate || 0) + 1;
+        return; }
+      if (st.t === t.due + 1) { st.rep = Math.max(0, st.rep - 1); say(st, `Ticket overdue: ${t.label}. Reputation -1`, 'bad'); }
+    });
+    st.tickets = st.tickets.filter(t => !t.closed || st.t - t.closedAt < 300).slice(-60);
+  }
+  function claimTicket(st, tid, who) { const t = (st.tickets || []).find(x => x.id === tid && !x.closed); if (!t) return false; t.claimedBy = who ? String(who).slice(0, 24) : null; return true; }
+
+  // ---- traffic events: viral spikes, booked launches, DDoS ----
+  function tickEvents(st, R) {
+    st.traffic = st.traffic || []; st.ddos = st.ddos || []; const fm = st.failMul || 1;
+    // end or start each spike; a spike multiplies one app's need
+    st.traffic.forEach(ev => { const cu = st.customers.find(c => c.id === ev.cust); if (!cu || !cu.apps[ev.app]) { ev.done = true; return; } const a = cu.apps[ev.app];
+      if (!ev.live && st.t >= ev.at) { ev.live = true; ev.base = a.need; a.need = Math.round(a.need * ev.mul); ev.kept = 0; ev.len = 0;
+        say(st, ev.kind === 'viral' ? `${cu.name} just went viral! ${APPS[a.type].name} traffic x${ev.mul} for ${Math.round(ev.dur / 60)} min. Keep up for a bonus.` : `${cu.name}'s product launch is live: x${ev.mul} traffic`, 'warn'); }
+      if (ev.live && !ev.done) { ev.len++; if (a.delivered >= a.need) ev.kept++;
+        if (st.t >= ev.at + ev.dur) { ev.done = true; a.need = ev.base; const pct = ev.kept / Math.max(1, ev.len);
+          if (pct >= 0.9) { const bonus = Math.round(ev.base / 1000 * 60 * ev.mul); st.money += bonus; st.xp += 200; st.rep = Math.min(100, st.rep + 2); st.stats.spikesKept = (st.stats.spikesKept || 0) + 1; say(st, `${cu.name}: you kept up with the ${ev.kind === 'viral' ? 'viral spike' : 'launch'} (${Math.round(pct * 100)}%). Bonus +$${bonus.toLocaleString()}`, 'good'); }
+          else { st.rep = Math.max(0, st.rep - 2); say(st, `${cu.name}: the ${ev.kind === 'viral' ? 'spike' : 'launch'} overwhelmed you (${Math.round(pct * 100)}% served). Reputation -2`, 'bad'); } } } });
+    st.traffic = st.traffic.filter(e => !e.done || st.t - e.at < DAY);
+    if (st.customers.length && !st.traffic.some(e => !e.done)) {
+      if (R() < 0.0009) { const cu = st.customers[Math.floor(R() * st.customers.length)], app = Math.floor(R() * cu.apps.length);
+        if (cu.apps[app].type !== 'S') st.traffic.push({ id: sid(st, 'V'), kind: 'viral', cust: cu.id, app, at: st.t + 5, dur: 300, mul: 3 }); }
+      else if (R() < 0.0008) { const cu = st.customers[Math.floor(R() * st.customers.length)], app = Math.floor(R() * cu.apps.length);
+        if (cu.apps[app].type !== 'S') { const ev = { id: sid(st, 'V'), kind: 'launch', cust: cu.id, app, at: st.t + DAY, dur: 450, mul: 2 }; st.traffic.push(ev); say(st, `${cu.name} booked a product launch for tomorrow at this time: x2 traffic for ${Math.round(ev.dur / 60)} min. Get capacity ready.`, 'warn'); } }
+    }
+    // DDoS: junk traffic eats the site's uplink until scrubbing is on or it burns out
+    SITES.forEach(si => { const S = st.sites[si.id]; if (!S.open) return; const open = st.ddos.find(a => a.open && a.site === si.id);
+      if (open) { if (--open.left <= 0) { open.open = false; say(st, `${si.name}: the DDoS stopped on its own`, 'info'); } return; }
+      const pub = st.customers.some(c => c.site === si.id && c.apps.some(a => a.ruleOk));
+      if (pub && st.level >= 3 && R() < 0.0003 * fm) { const cap = siteCap(st, si.id); const a = { id: sid(st, 'D'), site: si.id, gbps: Math.max(1, Math.round(cap * (0.8 + R()))), left: 240, open: true, at: st.t };
+        st.ddos.push(a); say(st, `${si.name}: DDoS attack! ${a.gbps} Gbps of junk is filling your uplink. Turn on scrubbing or ride it out.`, 'bad'); }
+    });
+    st.ddos = st.ddos.filter(a => a.open || st.t - a.at < DAY);
+  }
+  const SCRUB_PRICE = 2500;
+  function scrubDdos(st, site) { const a = (st.ddos || []).find(x => x.open && x.site === site); if (!a || !spend(st, SCRUB_PRICE)) return false; a.open = false; st.stats.ddosStopped = (st.stats.ddosStopped || 0) + 1; st.xp += 150; say(st, `${siteLabel(site)}: DDoS scrubbing on. Junk traffic dropped.`, 'good'); return true; }
+  const ddosGbps = (st, site) => (st.ddos || []).filter(a => a.open && a.site === site).reduce((s, a) => s + a.gbps * (fwUp(st, site).some(f => f.model === 'fw3') ? 0.4 : fwUp(st, site).some(f => f.model === 'fw2') ? 0.7 : 1), 0);
+
+  // ---- RFP board: customers ask for bids, NimbusCore bids too ----
+  function tickRfps(st, R) {
+    st.rfps = st.rfps || []; st.rival = st.rival || { name: RIVAL, rep: 20, wins: 0 };
+    st.rfps = st.rfps.filter(f => { if (st.t < f.expires) return true; st.rival.wins++; st.rival.rep = Math.min(100, st.rival.rep + 1); say(st, `${RIVAL} won ${f.name}'s contract (no bid from you)`, 'info'); return false; });
+    if (st.rfps.length < RFP_MAX && (st.t % RFP_EVERY === 0 || !st.rfps.length && st.t % 30 === 0)) {
+      const pool = CUSTOMERS.filter(c => c.rep <= st.rep + 15); const def = pool[Math.floor(R() * pool.length)] || CUSTOMERS[0];
+      const scale = 0.8 + R() * 0.6 + st.level * 0.04;
+      const n = (st.rfpN = (st.rfpN || 0) + 1);
+      const name = n <= CUSTOMERS.length && !st.customers.some(c => c.def === def.id || c.id === def.id) && !st.rfps.some(f => f.def === def.id) ? def.name : `${NAME_A[(n * 7 + def.id.length) % NAME_A.length]} ${NAME_B[(n * 5) % NAME_B.length]}`;
+      const f = { id: sid(st, 'F'), def: def.id, name, rep: def.rep, sla: def.sla, pay: def.pay, apps: def.apps.map(([t, need]) => [t, Math.round(need * scale / (t === 'S' ? 1 : 1000)) * (t === 'S' ? 1 : 1000)]),
+        reqs: def.reqs.map(r => Object.assign({}, r)), expires: st.t + RFP_LIFE, rivalBid: +(0.85 + R() * 0.3).toFixed(2) };
+      st.rfps.push(f); st.events.push({ type: 'rfp', id: f.id, msg: `New RFP: ${f.name}` });
+    }
+  }
+  // bid = price multiplier (0.7 = 30% under list, 1.4 = 40% over). Lower price and higher reputation win.
+  function bidRfp(st, fid, bid, site) {
+    const f = (st.rfps || []).find(x => x.id === fid); bid = Math.max(0.7, Math.min(1.5, +bid || 1)); site = site || 'garage';
+    if (!f || st.rep < f.rep || !st.sites[site] || !st.sites[site].open) return null;
+    const ours = bid * (1 - st.rep / 250), theirs = f.rivalBid * (1 - st.rival.rep / 250);
+    st.rfps = st.rfps.filter(x => x !== f);
+    if (ours > theirs) { st.rival.wins++; st.rival.rep = Math.min(100, st.rival.rep + 1); say(st, `${RIVAL} won ${f.name} at x${f.rivalBid.toFixed(2)}. Your x${bid.toFixed(2)} was too high for your reputation.`, 'bad'); return { won: false, rival: f.rivalBid }; }
+    const n = (st.custN = (st.custN || 0) + 1);
+    const cu = { id: f.def + '-' + n, def: f.def, name: f.name, pay: +(f.pay * bid).toFixed(3), signedAt: st.t, n, site, bid,
+      apps: f.apps.map(([type, need], i) => ({ type, need, vlan: 100 + ((n * 37 + i * 211) % 800), net: `${[69, 172, 59, 48, 25][(n + i) % 5]}.${n * 3 + i}.${10 + i}.0/27`, delivered: 0, ok: false, subnet: false, ruleOk: false, sshOk: false })),
+      reqs: f.reqs.map(r => Object.assign({ open: false, done: false, appearAt: st.t + 90 }, r)), unmetFor: 0, office: `203.0.113.${(10 + n * 7) % 250}/32`,
+      sla: { target: f.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
+    st.customers.push(cu); st.stats.rfpsWon = (st.stats.rfpsWon || 0) + 1; st.xp += 100;
+    say(st, `Won ${f.name} at x${bid.toFixed(2)} (${RIVAL} bid x${f.rivalBid.toFixed(2)}) · SLA ${f.sla}%`, 'good'); return { won: true, cu };
+  }
+  function declineRfp(st, fid) { const n = (st.rfps || []).length; st.rfps = (st.rfps || []).filter(f => f.id !== fid); return st.rfps.length < n; }
+
+  // ---- used-gear market: sell old gear, buy refurbished ----
+  const mkt = (st, model) => { const c = cat(model), m = st.market || {}; return c.app === 'G' ? (m.G || 1) : 1; };
+  function sellValue(st, x) { const c = cat(x.model); return Math.round(c.price * 0.55 * Math.max(0.15, 1 - (x.age || 0) / (c.life || 2000)) * mkt(st, x.model) * (x.broken ? 0.3 : 1)); }
+  function sellDevice(st, devId) {
+    for (const r of st.racks) {
+      const i = r.bays.findIndex(d => d && d.id === devId);
+      if (i >= 0) { const d = r.bays[i], v = sellValue(st, d); if (d.patch != null && r.tor) r.tor.ports[d.patch] = null; r.bays[i] = null; st.money += v; st.ledger.sold = (st.ledger.sold || 0) + v; say(st, `Sold ${cat(d.model).name} for $${v.toLocaleString()}`, 'good'); return v; }
+      if (r.tor && r.tor.id === devId) { if (r.bays.some(d => d && d.patch != null)) return 0; const v = sellValue(st, r.tor); r.tor = null; r.net = []; r.netType = {}; st.money += v; say(st, `Sold the ToR switch for $${v.toLocaleString()}`, 'good'); return v; }
+    }
+    const xi = st.infra.findIndex(x => x.id === devId);
+    if (xi >= 0) { const x = st.infra[xi]; if (st.racks.some(r => r.feeds.includes(x.id) || r.cool === x.id)) return 0; const v = sellValue(st, x); st.infra.splice(xi, 1); st.money += v; say(st, `Sold ${cat(x.model).name} for $${v.toLocaleString()}`, 'good'); return v; }
+    return 0;
+  }
+  function tickMarket(st, R) {
+    st.market = st.market || { G: 1, event: null, until: 0 };
+    const fm = st.failMul || 1;
+    if (st.market.event && st.t >= st.market.until) { say(st, st.market.event === 'shortage' ? 'GPU shortage is over: prices back to normal' : 'GPU prices recovered', 'info'); st.market = { G: 1, event: null, until: 0 }; }
+    if (!st.market.event && st.t % DAY === 300 && R() < (fm > 2 ? 0.35 : 0.18)) {
+      const shortage = R() < 0.65; st.market = { G: shortage ? 1.6 : 0.7, event: shortage ? 'shortage' : 'crash', until: st.t + DAY };
+      say(st, shortage ? 'GPU shortage! Used GPU nodes sell for 60% more today, refurb GPUs cost more.' : 'GPU price crash: refurb GPU nodes are cheap today.', 'warn'); }
+    if (!st.refurb || st.t % (DAY / 2) === 0) {
+      const models = Object.keys(CATALOG).filter(k => ['server', 'switch'].includes(cat(k).kind) && cat(k).lvl <= st.level + 1);
+      st.refurb = Array.from({ length: 4 }, () => { const m = models[Math.floor(R() * models.length)], c = cat(m);
+        return { id: sid(st, 'Q'), model: m, price: Math.round(c.price * 0.6 * mkt(st, m) / 10) * 10, wear: +(0.45 + R() * 0.25).toFixed(2) }; });
+    }
+  }
+  // refurbished gear skips the license (it's used, not new), but needs the company level
+  function buyRefurb(st, qid, rackId, bay) {
+    const q = (st.refurb || []).find(x => x.id === qid); const r = rack(st, rackId); if (!q || !r) return null; const c = cat(q.model); if (st.level < c.lvl) return null;
+    if (c.kind === 'switch') { if (r.tor || !spend(st, q.price)) return null; r.tor = mkDevice(st, q.model); r.tor.age = Math.round(c.life * q.wear); r.tor.refurb = true; }
+    else { if (bay == null) bay = r.bays.indexOf(null); if (bay < 0 || r.bays[bay] || !spend(st, q.price)) return null; const d = mkDevice(st, q.model, false); d.age = Math.round(c.life * q.wear); d.refurb = true; r.bays[bay] = d; }
+    st.refurb = st.refurb.filter(x => x !== q); say(st, `Refurbished ${c.name} installed in ${r.label} (${Math.round(q.wear * 100)}% worn)`, 'good'); return true;
+  }
+
+  // ---- achievements ----
+  const ACHIEVEMENTS = [
+    { id: 'first-rack', name: 'Hello, world', desc: 'Place your first rack', test: st => st.racks.length >= 1 },
+    { id: 'first-customer', name: 'Open for business', desc: 'Sign your first customer', test: st => st.customers.length >= 1 },
+    { id: 'racks-10', name: 'Row by row', desc: 'Run 10 racks', test: st => st.racks.length >= 10 },
+    { id: 'racks-50', name: 'Server farm', desc: 'Run 50 racks', test: st => st.racks.length >= 50 },
+    { id: 'racks-100', name: 'Hyperscaler', desc: 'Run 100 racks', test: st => st.racks.length >= 100 },
+    { id: 'four-nines', name: 'Four nines', desc: 'Renew a 99.99% SLA contract', test: st => st.customers.some(c => c.sla.target >= 99.99 && c.sla.renewals > 0) },
+    { id: 'pue-13', name: 'Cool customer', desc: 'Average PUE under 1.30 over a full day', test: st => (st.pueHist || []).length >= DAY && avgPue(st) < 1.3 },
+    { id: 'level-5', name: 'Growing up', desc: 'Reach company level 5', test: st => st.level >= 5 },
+    { id: 'level-10', name: 'Big league', desc: 'Reach company level 10', test: st => st.level >= 10 },
+    { id: 'three-sites', name: 'Campus', desc: 'Open all three sites', test: st => SITES.every(s => st.sites[s.id].open) },
+    { id: 'million', name: 'Seven figures', desc: 'Company value over $1,000,000', test: st => companyValue(st) >= 1e6 },
+    { id: 'rfp-5', name: 'Deal maker', desc: `Win 5 RFPs against ${RIVAL}`, test: st => (st.stats.rfpsWon || 0) >= 5 },
+    { id: 'pager-25', name: 'On call', desc: 'Close 25 tickets on time', test: st => (st.stats.ticketsOnTime || 0) >= 25 },
+    { id: 'ddos', name: 'Scrubbed', desc: 'Stop a DDoS attack', test: st => (st.stats.ddosStopped || 0) >= 1 },
+    { id: 'viral', name: 'Went viral, stayed up', desc: 'Keep up with a viral spike or launch', test: st => (st.stats.spikesKept || 0) >= 1 },
+    { id: 'solar', name: 'Sun powered', desc: 'Run on rooftop solar', test: st => st.infra.some(x => x.kind === 'solar') },
+  ];
+  function tickAchievements(st) {
+    if (st.t % 5) return; st.trophies = st.trophies || {};
+    ACHIEVEMENTS.forEach(a => { if (!st.trophies[a.id] && a.test(st)) { st.trophies[a.id] = st.t; st.xp += 100; say(st, `Achievement: ${a.name}. ${a.desc}.`, 'good'); st.events.push({ type: 'trophy', id: a.id, msg: a.name }); } });
+  }
+
+  // ---- solar + battery + time-of-day rates (applied in the power bill step) ----
+  // returns the grid kW actually bought after solar and battery, and books the savings
+  function ownPower(st, si, needKw) {
+    const S = st.sites[si.id], W = weather(st, si.id), sun = sunFactor(st) * (1 - W.cloud * 0.7);
+    const solarKw = st.infra.filter(x => x.site === si.id && x.kind === 'solar' && !x.broken).reduce((a, x) => a + cat(x.model).kw, 0) * sun;
+    let left = Math.max(0, needKw - solarKw), battKw = 0; const m = touMul(st);
+    st.infra.filter(x => x.site === si.id && x.kind === 'battery' && !x.broken).forEach(b => { const c = cat(b.model);
+      if (m > 1 && b.charge > 0 && left > 0) { const k = Math.min(c.kw, left, b.charge * c.kwh / HRS); b.charge = Math.max(0, b.charge - k * HRS / c.kwh); left -= k; battKw -= k; }
+      else if (m < 1 && b.charge < 1) { const k = Math.min(c.kw, (1 - b.charge) * c.kwh / HRS); b.charge = Math.min(1, b.charge + k * HRS / c.kwh); left += k; battKw += k; } });
+    S.solar = solarKw; S.batt = battKw; S.tou = m;
+    return left;
+  }
+  const solarStats = st => ({ solar: SITES.reduce((a, s) => a + (st.sites[s.id].solar || 0), 0) });
+
+  // career stats for launcher results
+  function careerStats(st) {
+    const up = st.upHist && st.upHist.length ? st.upHist.reduce((a, b) => a + b, 0) / st.upHist.length * 100 : 0;
+    const pue = avgPue(st) || st.pue || 0;
+    return { companyValue: Math.round(companyValue(st)), level: st.level, racks: st.racks.length, customers: st.customers.length,
+      uptimePct: +up.toFixed(2), pue: +pue.toFixed(2), opsScore: Math.round(up * 100 + (pue ? Math.max(0, 300 - pue * 100) : 0)),
+      trophies: Object.keys(st.trophies || {}).length, rfpsWon: (st.stats || {}).rfpsWon || 0, ticketsOnTime: (st.stats || {}).ticketsOnTime || 0, day: Math.floor(st.t / DAY) + 1 };
+  }
+
+  // offline time: the career clock kept running at a reduced rate (capped at 8 hours), with a couple of failures
+  function resumeIdle(st, secs) {
+    secs = Math.max(0, Math.min(8 * 3600, Math.floor(secs || 0))); if (secs < 60) return null;
+    let R = () => (st.rs = (Math.imul(st.rs, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const pay = Math.round(Math.max(0, st.lastNet || 0) * secs * 0.25); st.money += pay;
+    const devs = []; st.racks.forEach(r => r.bays.forEach(d => d && !d.broken && devs.push([r, d])));
+    const n = Math.min(devs.length, Math.floor(secs / 3600 * 0.5 * (st.failMul || 1)));
+    const broke = []; for (let i = 0; i < n; i++) { const [r, d] = devs[Math.floor(R() * devs.length)]; if (!d.broken) { d.broken = true; broke.push(`${cat(d.model).name} in ${r.label}`); } }
+    const msg = `Welcome back! While the crew was away (${Math.round(secs / 360) / 10} h): +$${pay.toLocaleString()} idle pay at the reduced rate.${broke.length ? ' Broke while you were gone: ' + broke.join(', ') + '.' : ''}`;
+    say(st, msg, broke.length ? 'warn' : 'good'); return { pay, broke, msg };
+  }
+
+  // a brand-new career: empty garage with a starter UPS, generator and air handler
+  function newCareer(opts) {
+    opts = opts || {};
+    const st = create({ seed: opts.seed, money: 25000 });
+    st.failMul = [0.4, 1, 2.2].includes(+opts.failMul) ? +opts.failMul : 1; st.pro = !!opts.pro;
+    st.name = String(opts.name || 'Hyperscale Co.').slice(0, 40);
+    buyInfra(st, 'ups1', 0, 'garage'); buyInfra(st, 'gen1', 1, 'garage'); buyInfra(st, 'air1', 0, 'garage');
+    st.money = 25000; st.ledger.spent = 0; st.log = []; st.events = [];
+    return st;
+  }
+
+  root.HS = { selfPrice, kitPrice, orderKit, placeKit, BUILD_SECS, PART_SECS, PSU_PRICE, VM_LEVEL, SITES, DAY, FIBER_PRICE, zoneSite, reach, siteGoals, openSite, buyFiber, companyValue, avgPue,
+    APPS, CATALOG, PARTS, PROVIDERS, TIERS, CABLES, OPTICS, ISP_OPTIC, CUSTOMERS, AGENT_OPS, ZONES, ROW_FACE, CONTAIN_PRICE, CONTAIN_LVL, BLANK_PRICE, LEVEL_XP, SLOTS_PER_RACK, SLA_TERM, SEASONS, POWER_RATE,
+    create, tick, buyRack, installServer, installSwitch, buyInfra, buyNetGear, buyFirewall, unlockZone, cable, unplug, fitBlanks, turnRack, buyContainment, buyOptic, opticCost,
+    linkCheck, addLink, upgradeLink, dropLink, siteCap, fwUp, fwGbps, gearRackLimit,
+    signCustomer, assign, addVM, removeVM, targetsOf, autoAssignRack, createSubnet, addRule, removeRule, addRule443, addRuleSsh, blockAttack, startProject, boostProject,
+    spec, partSlots, partName, upgradePart, addPsu, powered, rackHeat, rackWrong, traffic, season, hourOf,
+    repair, replace, refuel, swapFilter, swapBattery, resetBreaker, resetGenerator, testGenerators, hireTech, rack, infra, device, rackOf, findAny,
+    patchServer, unpatchServer, patchAll, corePortFree, nextCorePort, CORE_PORTS, PATCH, rackStatus, rackWatts, licenseCost, licenseState, buyLicense, licenseList, licenseUpTo, partOk, zoneSlots, floorPrice, floorLeft, buyFloor, FLOOR_STEP, devWatts, supplyFor, dedicatedFor, reqMet, serverIp, repairCost, score, levelFor, cat, unlocked, slotFree,
+    weather, touMul, touName, sunFactor, problems, tickPager, claimTicket, tickEvents, scrubDdos, SCRUB_PRICE, ddosGbps, tickRfps, bidRfp, declineRfp, RIVAL,
+    sellValue, sellDevice, tickMarket, buyRefurb, ACHIEVEMENTS, tickAchievements, ownPower, solarStats, careerStats, resumeIdle, newCareer, siteLabel, dedicate };
+}
+export const HS = root.HS;
+export default HS;

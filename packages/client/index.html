@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Hyperscale</title>
+<meta name="theme-color" content="#070b12">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#070b12;--panel:#0d1420ee;--line:#233247;--ink:#eaf4ff;--mut:#9fb3cc;--cy:#2ee6ff;--mg:#ff3fb4;--am:#ffb020;--rd:#ff5767;--gr:#2fe08a}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+canvas#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+h1,h2,h3,.ch{font-family:"Chakra Petch",Inter,sans-serif;letter-spacing:.01em}
+button{font:700 14px Inter,sans-serif;color:var(--ink);background:#16233a;border:1px solid #33506f;border-radius:10px;min-height:40px;padding:0 14px;cursor:pointer}
+button:hover{border-color:var(--cy)}button:focus-visible{outline:2px solid var(--cy);outline-offset:2px}
+button.pri{background:linear-gradient(#35e9ff,#119ccc);color:#02121c;border-color:#b9f6ff}
+button.warn{background:linear-gradient(#ffc64d,#e08a00);color:#1b1000;border-color:#ffe2a0}
+button.bad{background:linear-gradient(#ff7584,#d2304a);color:#fff;border-color:#ffc0c8}
+button:disabled{opacity:.45;cursor:not-allowed}
+.hud{position:fixed;pointer-events:none;z-index:5}
+.hud *{pointer-events:auto}
+#top{top:0;left:0;right:0;height:56px;display:flex;align-items:center;gap:14px;padding:0 14px;background:linear-gradient(#060a11f2,#060a1100)}
+#top .logo{height:34px;pointer-events:none}
+.stat{display:flex;flex-direction:column;line-height:1.1;pointer-events:none;flex:none}
+.stat b{font:700 17px "Chakra Petch",sans-serif;white-space:nowrap}.stat span{font-size:11px;color:var(--mut)}
+.meter{width:92px;height:7px;border-radius:4px;background:#1b283b;overflow:hidden;margin-top:3px}.meter i{display:block;height:100%;background:var(--cy)}
+#top .sp{flex:1}
+.pill{white-space:nowrap;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 12px;border-radius:18px;background:#121c2c;border:1px solid #2b3d57;font-weight:700;font-size:13px}
+.pill.on{border-color:var(--gr);color:var(--gr)}.pill.off{border-color:var(--rd);color:#ffb3bb;border-style:dashed}
+#voice{top:64px;left:12px;display:flex;flex-direction:column;gap:8px;width:210px}
+.vc{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:12px;background:#0b1320d9;border:1px solid #22344c;pointer-events:none}
+.vc .av{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;font:700 16px "Chakra Petch";color:#03121b;position:relative;flex:none}
+.vc.talk .av{box-shadow:0 0 0 3px #2fe08a,0 0 14px #2fe08a99}
+.vc .nm{font-weight:700;font-size:13px}.vc .rl{font-size:11px;color:var(--mut)}
+.vc .mic{margin-left:auto;width:18px;height:18px;opacity:.8}
+#feed{top:64px;right:12px;width:330px;display:flex;flex-direction:column;gap:6px;pointer-events:none}
+.ev{padding:7px 11px;border-radius:10px;background:#0b1320e0;border-left:0;border:1px solid #22344c;font-size:13px;animation:rise .25s ease-out}
+.ev.bad{border-color:#ff576788;color:#ffd0d5}.ev.good{border-color:#2fe08a88;color:#c8ffe2}.ev.warn{border-color:#ffb02088;color:#ffe3ad}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}
+#cross{left:50%;top:50%;width:22px;height:22px;margin:-11px 0 0 -11px;pointer-events:none}
+#look{left:50%;top:calc(50% + 26px);transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#0a121ee8;border:1px solid #2b3f5b;font-size:13px;white-space:nowrap;text-align:center;display:none;pointer-events:none}
+#look b{color:var(--cy)}#look .k{display:inline-block;min-width:22px;padding:1px 6px;margin-right:4px;border-radius:5px;background:#e9f6ff;color:#06121c;font-weight:800;font-size:12px}
+#hint{bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:16px;font-size:12px;color:var(--mut);pointer-events:none;white-space:nowrap}
+#hint .k{display:inline-block;padding:1px 6px;border-radius:5px;background:#1d2b40;color:var(--ink);font-weight:800;margin-right:4px}
+#mode{top:64px;left:50%;transform:translateX(-50%);padding:9px 16px;border-radius:12px;background:#2a1d00f0;border:1px solid var(--am);color:#ffe3ad;font-weight:700;display:none}
+.overlay{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;background:#03060bb8;backdrop-filter:blur(3px)}
+.overlay.show{display:flex}
+.sheet{width:min(980px,96vw);max-height:92vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px 22px;box-shadow:0 30px 80px #000a}
+.sheet h2{margin:0 0 4px;font-size:26px}.sheet .sub{color:var(--mut);margin:0 0 14px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.card{background:#0f1a2a;border:1px solid #243650;border-radius:14px;padding:12px}
+.card.lockcard{background:#121722;border-style:dashed;border-color:#3a4358}.card.lockcard h3{color:#c3cad6}
+.card h3{margin:0 0 4px;font-size:16px}.card p{margin:0 0 8px;color:var(--mut);font-size:13px}
+.tabs{display:flex;gap:6px;margin:0 0 14px;flex-wrap:wrap}.tabs button[aria-selected=true]{background:#1f3756;border-color:var(--cy);color:#fff}
+.bar{height:9px;border-radius:5px;background:#1b283b;overflow:hidden}.bar i{display:block;height:100%}
+.tag{display:inline-block;font-size:11px;font-weight:800;padding:2px 7px;border-radius:6px;background:#1c2b42;color:var(--mut)}
+.tag.ok{background:#0f3b2a;color:#7dffbe}.tag.no{background:#45131c;color:#ffb3bb}.tag.op{background:#3d2a05;color:#ffd27a}
+.close{float:right}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px 8px;border-bottom:1px solid #1f2e44;text-align:left}th{color:var(--mut);font-weight:700}
+.bays{display:grid;grid-template-columns:1fr;gap:4px}
+.bay{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:9px;background:#0b1524;border:1px solid #1f2f46;font-size:13px}
+.bay .dot{width:10px;height:10px;border-radius:50%}
+.shape{width:14px;height:14px;display:inline-block;vertical-align:-2px}
+/* lobby */
+#lobby .sheet{width:min(1080px,96vw)}
+.seat{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:14px;background:#0f1a2a;border:1px solid #243650}
+.seat .av{width:46px;height:46px;border-radius:12px;display:grid;place-items:center;font:700 18px "Chakra Petch";color:#03121b;flex:none}
+.seat.wait{border-style:dashed;opacity:.8}
+select{font:600 14px Inter;background:#16233a;color:var(--ink);border:1px solid #33506f;border-radius:9px;height:38px;padding:0 8px}
+.hero{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px}
+#approve .ev{pointer-events:auto}
+input{font:600 14px Inter}
+@media(max-width:820px){.hero{grid-template-columns:1fr}#feed{display:none}#voice{width:150px}.vc .rl{display:none}#hint{display:none}.stat.hide-s{display:none}}
+#touch{position:fixed;inset:0;z-index:4;display:none;pointer-events:none}
+#touch .stick{position:absolute;left:24px;bottom:24px;width:130px;height:130px;border-radius:50%;background:#ffffff12;border:2px solid #ffffff30;pointer-events:auto}
+#touch .stick i{position:absolute;left:41px;top:41px;width:48px;height:48px;border-radius:50%;background:#2ee6ff55;border:2px solid #2ee6ff}
+#touch .btns{position:absolute;right:20px;bottom:24px;display:grid;grid-template-columns:repeat(3,64px);gap:10px;pointer-events:auto}
+#touch .btns button{width:64px;height:64px;border-radius:50%;padding:0;font-size:12px}
+#game-mini{position:fixed;inset:0;z-index:30;display:none;align-items:center;justify-content:center;background:#02050acc}
+#game-mini.show{display:flex}
+@media(max-width:920px),(max-height:520px){#top{height:46px;gap:8px;padding:0 8px}#top .logo{display:none!important}.stat b{font-size:14px}.stat span{font-size:10px}.meter{width:60px}.pill{height:30px;padding:0 8px;font-size:11px;min-height:30px}#bAV,#bTab,#bGfx{display:none}
+ #voice{top:50px;width:auto;flex-direction:row}#lobbyLogo{max-width:280px!important}.vc{padding:4px;gap:0;border-radius:10px}.vc .nm,.vc .rl,.vc .mic{display:none}.vc .av{width:30px;height:30px;font-size:13px}#feed{display:none}#hint{display:none}.stat.hide-s{display:none}
+ #look{font-size:11px;top:calc(50% + 18px)}#mode{top:52px;font-size:12px;max-width:70vw}.sheet{padding:14px}#lobby .sheet{max-height:96vh}}
+@media (prefers-reduced-motion: reduce){.ev{animation:none}}
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="3D view of the data center hall"></canvas>
+
+<div class="hud" id="top" style="display:none">
+  <span class="logo" id="topLogo" style="display:block;width:150px;height:45px"></span>
+  <div class="stat"><b id="sMoney">$0</b><span id="sInc">+$0/min</span></div>
+  <div class="stat"><b id="sLvl">Level 1</b><div class="meter"><i id="sXp" style="width:0%"></i></div></div>
+  <div class="stat hide-s"><b id="sRep">0</b><span>Reputation</span></div>
+  <div class="stat hide-s"><b id="sPow">0 / 0 kW</b><div class="meter"><i id="sPowM" style="width:0%"></i></div></div>
+  <div class="stat hide-s"><b id="sCool">0 / 0 kW</b><div class="meter"><i id="sCoolM" style="width:0%;background:#7fd3ff"></i></div></div>
+  <div class="stat"><b id="sClock">Day 1</b><span id="sSite">Garage</span></div>
+  <div class="sp"></div>
+  <button class="pill on" id="bMic" aria-label="Microphone on">MIC ON</button>
+  <button class="pill off" id="bCam" aria-label="Camera off">CAM OFF</button>
+  <button class="pill" id="bAV" aria-label="Audio and video settings">A/V</button>
+  <button class="pill" id="bGfx" aria-label="Graphics quality">GFX</button>
+  <button class="pill" id="bPager" aria-label="Pager tickets">PAGER</button>
+  <button class="pill" id="bTab">Tablet [T]</button>
+  <button class="pill" id="bEnd">Save &amp; exit</button>
+</div>
+<div class="hud" id="voice" style="display:none"></div>
+<div class="hud" id="feed" style="display:none"></div>
+<div class="hud" id="approve" style="display:none;top:120px;left:50%;transform:translateX(-50%);width:min(420px,90vw);display:none;flex-direction:column;gap:6px"></div>
+<svg class="hud" id="cross" viewBox="0 0 22 22" aria-hidden="true" style="display:none"><circle cx="11" cy="11" r="3" fill="none" stroke="#eaf4ff" stroke-width="1.6"/><path d="M11 0v6M11 16v6M0 11h6M16 11h6" stroke="#eaf4ff99" stroke-width="1.4"/></svg>
+<div class="hud" id="look"></div>
+<div class="hud" id="mode"></div>
+<div class="hud" id="hint" style="display:none"><span><i class="k">WASD</i>move</span><span><i class="k">Mouse</i>look</span><span><i class="k">E</i>use</span><span><i class="k">T</i>tablet</span><span><i class="k">Q</i>ping</span><span><i class="k">V</i>push to talk</span><span><i class="k">G</i>goggles</span><span><i class="k">Esc</i>cancel</span></div>
+<div id="touch"><div class="stick" id="stick"><i id="knob"></i></div><div class="btns"><button id="tPing">PING</button><button id="tTab">TABLET</button><button id="tTalk">TALK</button><button id="tView">VIEW</button><button class="pri" id="tUse">USE</button></div></div>
+
+<!-- Lobby: your careers, careers the family is running, and a new career -->
+<div class="overlay show" id="lobby"><div class="sheet">
+  <div class="hero">
+    <div>
+      <div id="lobbyLogo" style="width:100%;max-width:460px;margin:0 0 6px"></div>
+      <p class="sub">Co-op data center tycoon in first person. Build racks, run every cable by hand, keep your customers' apps online, and grow from a garage to a campus of sites linked by fiber. One saved career the crew keeps coming back to, up to 8 players.</p>
+      <div class="card" style="margin-bottom:10px"><h3>Your careers</h3><div id="myCareers"><p class="sub">Loading…</p></div></div>
+      <div class="card"><h3>Join the family</h3><div id="runCareers"></div></div>
+    </div>
+    <div>
+      <div class="card" style="margin-bottom:10px">
+        <h3>New career</h3>
+        <div class="row" style="margin-top:8px"><label for="careerName">Company name</label><input id="careerName" maxlength="40" placeholder="Hyperscale Co." style="flex:1;height:38px;border-radius:9px;border:1px solid #33506f;background:#0b1524;color:var(--ink);padding:0 10px"></div>
+        <div class="row" style="margin-top:8px">
+          <label for="diff-sel">Trouble</label>
+          <select id="diff-sel"><option value="0.4">Relaxed (rare failures)</option><option value="1" selected>Normal</option><option value="2.2">Hardcore (storms, heat waves, GPU shortage)</option></select>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label for="net-sel">Networking</label>
+          <select id="net-sel"><option value="simple">Simple (auto routes and IPs)</option><option value="pro">Pro (type VLANs, subnets, firewall rules; buy optics)</option></select>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label for="voice-sel">Voice</label>
+          <select id="voice-sel"><option value="all">Whole crew</option><option value="prox">Proximity (closer is louder)</option></select>
+          <label for="spend-sel">Spending cap</label>
+          <select id="spend-sel"><option value="none">Anyone, any amount</option><option value="cap" selected>Over $10K needs Finance OK</option></select>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label for="vis-sel">Who can join</label>
+          <select id="vis-sel"><option value="family">Family (shows in their lobby)</option><option value="invite">Invite only</option></select>
+        </div>
+        <div class="row" style="margin-top:10px"><button class="pri" id="newCareer" style="min-height:48px;font-size:16px">Start a new career</button></div>
+        <p class="sub" style="margin:8px 0 0;font-size:13px">You're the host. Your career is saved on the game server, and only you can reopen it. Invite your crew from the launcher. The host can change these settings later on the tablet.</p>
+      </div>
+      <div class="card"><h3>This device</h3>
+        <div class="row" style="margin-top:6px"><label for="gfx-sel">Graphics</label>
+          <select id="gfx-sel"><option value="low">Low (fastest, older phones)</option><option value="medium">Medium (shadows, reflections)</option><option value="high">High (soft shadows, glow, light rays, dust)</option></select>
+          <button id="lobbyAV">Audio &amp; video settings</button></div>
+      </div>
+      <p class="sub" id="lobbyMsg" role="status" style="margin-top:10px"></p>
+    </div>
+  </div>
+</div></div>
+
+<div class="overlay" id="login"><div class="sheet" style="width:min(460px,94vw);text-align:center"><div id="loginLogo"></div><p id="loginMsg" class="sub">Open the game from your game launcher to sign in.</p>
+  <form id="devLogin" class="row" hidden style="justify-content:center"><input id="devName" maxlength="24" placeholder="Your name (dev sign-in)" aria-label="Your name" style="height:40px;border-radius:9px;border:1px solid #33506f;background:#0b1524;color:var(--ink);padding:0 10px"><button class="pri">Play</button></form></div></div>
+
+<!-- Panel (rack / device / tablet) -->
+<div class="overlay" id="panel"><div class="sheet" id="panelBody" role="dialog" aria-modal="true"></div></div>
+<div id="game-mini" role="dialog" aria-modal="true"><div class="sheet" style="width:min(420px,94vw);text-align:center" id="miniBody"></div></div>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

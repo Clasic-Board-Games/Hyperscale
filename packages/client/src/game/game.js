@@ -1,0 +1,1619 @@
+// Hyperscale: the first-person 3D game. Started from the playable mockup; the career now lives on the
+// game server (src/net.ts). Every HSx.<action>(st, ...) call made on the live career is applied here at
+// once for instant feedback and sent to the server, which runs it for real and sends back the truth.
+import * as THREE from 'three';
+import { HS as HSraw } from '@hyperscale/rules';
+import './brand.js';
+
+export function boot(NET) {
+const $ = id => document.getElementById(id);
+const B = window.HSBrand;
+let approvalCtx = null;
+const HSx = new Proxy(HSraw, { get(t, k) {
+  const v = t[k];
+  if (typeof v !== 'function' || !NET.actions.has(k)) return v;
+  return function (s, ...args) {
+    if (s !== st || !NET.live()) return v.call(t, s, ...args);   // the lobby backdrop and scratch copies stay local
+    const ap = approvalCtx;
+    if (ap && NET.needsFinance(ap.price)) { NET.act(k, args, ap); toast(`Asked Finance to approve ${ap.what} (${money(ap.price)})`, 'warn'); return 'pending'; }
+    const r = v.call(t, s, ...args); NET.act(k, args, ap); return r;
+  };
+} });
+const money = n => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const touch = matchMedia('(pointer: coarse)').matches;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+
+// ---------- crew: real players from the server (roles are just labels) ----------
+const ROLES = ['Builder', 'Network', 'Ops', 'Finance'];
+const me = { get id() { return NET.me.id; }, get name() { return NET.me.name; }, get role() { return (NET.mySeat() || {}).role || 'Builder'; }, get color() { return (NET.mySeat() || {}).color || '#2ee6ff'; } };
+$('lobbyLogo').innerHTML = B.lockup(460, 'lb');
+$('topLogo').innerHTML = B.lockup(150, 'tp', false);
+
+// ---------- three.js scene ----------
+const canvas = $('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: !!window.__shots });
+renderer.setPixelRatio(Math.min(devicePixelRatio, touch ? 1.5 : 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#15181d');
+scene.fog = new THREE.Fog('#15181d', 22, 48);
+const camera = new THREE.PerspectiveCamera(70, 1, 0.03, 80);
+function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+scene.add(new THREE.HemisphereLight('#f2f6ff', '#3a3f48', 1.35));
+const sun = new THREE.DirectionalLight('#ffffff', 0.55); sun.position.set(3, 10, 5); scene.add(sun);
+const roomLights = [];
+[[-9, -7], [0, -7], [9, -7], [-9, 0], [0, 0], [9, 0], [-9, 6], [0, 6], [9, 6]].forEach(([x, z]) => { const p = new THREE.PointLight('#fff6ea', 22, 16, 1.5); p.position.set(x, 3.8, z); scene.add(p); roomLights.push(p); });
+
+const ROOM = { x: 15, z: 12, h: 4.2 };
+function canvasTex(w, h, draw) { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); draw(g, w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return { tex: t, ctx: g, c }; }
+function box(w, h, d, mat, x, y, z, parent) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); (parent || scene).add(m); return m; }
+function plane(w, h, mat, x, y, z, parent) { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); m.position.set(x, y, z); (parent || scene).add(m); return m; }
+function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+const noise = (g, w, h, a, n) => { for (let i = 0; i < n; i++) { g.fillStyle = `rgba(${Math.random() < .5 ? '0,0,0' : '255,255,255'},${Math.random() * a})`; g.fillRect(Math.random() * w, Math.random() * h, 2, 2); } };
+
+// floors: raised tiles (hall), sealed concrete (garage, warehouse)
+const tileTex = canvasTex(256, 256, (g, w, h) => { g.fillStyle = '#c9ced4'; g.fillRect(0, 0, w, h); noise(g, w, h, .05, 1500); g.strokeStyle = '#8f969e'; g.lineWidth = 3; g.strokeRect(1.5, 1.5, w - 3, h - 3); g.strokeStyle = '#e8ebee'; g.lineWidth = 1; g.strokeRect(5, 5, w - 10, h - 10); }).tex;
+const perfTex = canvasTex(256, 256, (g, w, h) => { g.fillStyle = '#b9c0c8'; g.fillRect(0, 0, w, h); g.fillStyle = '#4f5a66'; for (let x = 16; x < w - 8; x += 12) for (let y = 16; y < h - 8; y += 12) { g.beginPath(); g.arc(x, y, 3.2, 0, 7); g.fill(); } g.strokeStyle = '#8f969e'; g.lineWidth = 3; g.strokeRect(1.5, 1.5, w - 3, h - 3); }).tex;
+const concTex = canvasTex(512, 512, (g, w, h) => { g.fillStyle = '#8d8f91'; g.fillRect(0, 0, w, h); noise(g, w, h, .08, 9000); g.strokeStyle = '#6f7275'; g.lineWidth = 2; g.beginPath(); g.moveTo(0, 256); g.lineTo(w, 256); g.moveTo(256, 0); g.lineTo(256, h); g.stroke(); }).tex;
+[tileTex, perfTex, concTex].forEach(t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; });
+tileTex.repeat.set(ROOM.x * 2 / 0.6, ROOM.z * 2 / 0.6); concTex.repeat.set(ROOM.x * 2 / 4, ROOM.z * 2 / 4);
+const floorMat = new THREE.MeshStandardMaterial({ map: tileTex, roughness: 0.6, metalness: 0.05 });
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(ROOM.x * 2, ROOM.z * 2), floorMat); floor.rotation.x = -Math.PI / 2; scene.add(floor);
+const wallTex = canvasTex(512, 256, (g, w, h) => { g.fillStyle = '#d7d9dc'; g.fillRect(0, 0, w, h); noise(g, w, h, .04, 3000); g.fillStyle = '#cfd2d6'; for (let x = 0; x < w; x += 128) g.fillRect(x, 0, 2, h); }).tex;
+wallTex.wrapS = wallTex.wrapT = THREE.RepeatWrapping; wallTex.repeat.set(8, 1);
+const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, color: '#ffffff', roughness: 0.9 });
+box(ROOM.x * 2, ROOM.h, 0.3, wallMat, 0, ROOM.h / 2, -ROOM.z); // south wall (dock + windows) is built in the outside-world section
+box(0.3, ROOM.h, ROOM.z * 2, wallMat, -ROOM.x, ROOM.h / 2, 0); box(0.3, ROOM.h, ROOM.z * 2, wallMat, ROOM.x, ROOM.h / 2, 0);
+const baseMat = new THREE.MeshStandardMaterial({ color: '#3b3f45', roughness: .7 });
+[-ROOM.z + 0.16, ROOM.z - 0.16].forEach(z => box(ROOM.x * 2 - 0.3, 0.12, 0.03, baseMat, 0, 0.06, z));
+[-ROOM.x + 0.16, ROOM.x - 0.16].forEach(x => box(0.03, 0.12, ROOM.z * 2 - 0.3, baseMat, x, 0.06, 0));
+// ceiling: dark deck, LED troffers, wire-mesh trays and yellow fiber runners
+box(ROOM.x * 2, 0.2, ROOM.z * 2, new THREE.MeshStandardMaterial({ color: '#2b2f35', roughness: 1 }), 0, ROOM.h, 0);
+const ledMat = new THREE.MeshBasicMaterial({ color: '#fbfdff' });
+for (let x = -12; x <= 12; x += 4) for (let z = -9; z <= 9; z += 3) box(1.2, 0.03, 0.3, ledMat, x, ROOM.h - 0.11, z);
+const trayMat = new THREE.MeshStandardMaterial({ color: '#9aa1a8', metalness: 0.8, roughness: 0.35, wireframe: false });
+const fiberMat = new THREE.MeshStandardMaterial({ color: '#f2c200', roughness: 0.5 });
+const rodMat = new THREE.MeshStandardMaterial({ color: '#7d848b', metalness: .8, roughness: .3 });
+function tray(x, z, len, along, y, mat, wdt) { const w = wdt || 0.3; const g = new THREE.Group();
+  box(along === 'x' ? len : w, 0.012, along === 'x' ? w : len, mat, 0, 0, 0, g);
+  [-1, 1].forEach(s => box(along === 'x' ? len : 0.012, 0.06, along === 'x' ? 0.012 : len, mat, along === 'x' ? 0 : s * w / 2, 0.03, along === 'x' ? s * w / 2 : 0, g));
+  for (let k = -len / 2 + 0.3; k < len / 2; k += 1.8) { [-1, 1].forEach(s => box(0.01, ROOM.h - y, 0.01, rodMat, along === 'x' ? k : s * w / 2, (ROOM.h - y) / 2, along === 'x' ? s * w / 2 : k, g)); }
+  g.position.set(x, y, z); scene.add(g); return g; }
+const ROWZ = [-5.5, -1.5, 2.5];
+ROWZ.forEach(z => { tray(0, z, 9, 'x', 2.55, trayMat); tray(0, z + 0.18, 9, 'x', 2.72, fiberMat, 0.16); });
+tray(0, -4.2, 15, 'z', 2.55, trayMat); tray(0.3, -4.2, 15, 'z', 2.72, fiberMat, 0.16);
+tray(-10.5, -8.6, 21, 'x', 3.75, trayMat); tray(10.5, -8.6, 21, 'x', 3.75, trayMat);   // high so they never cross the customer wall
+
+// customer wall = NOC video wall
+const WALLW = 11, WALLH = 3.0, WALLY = 1.95;
+const wallC = canvasTex(1650, 510, () => {});
+const wallScreen = new THREE.Mesh(new THREE.PlaneGeometry(WALLW, WALLH), new THREE.MeshBasicMaterial({ map: wallC.tex }));
+wallScreen.position.set(0, WALLY, -ROOM.z + 0.2); scene.add(wallScreen);   // sits 3 cm proud of the bezel so it never z-fights with it
+box(WALLW + 0.2, WALLH + 0.2, 0.1, new THREE.MeshStandardMaterial({ color: '#111316', metalness: 0.5, roughness: 0.4 }), 0, WALLY, -ROOM.z + 0.12);
+for (let i = 1; i < 4; i++) box(0.012, WALLH, 0.01, new THREE.MeshBasicMaterial({ color: '#05070a' }), -WALLW / 2 + i * WALLW / 4, WALLY, -ROOM.z + 0.21);
+box(WALLW, 0.012, 0.01, new THREE.MeshBasicMaterial({ color: '#05070a' }), 0, WALLY, -ROOM.z + 0.21);
+wallScreen.userData.hit = { kind: 'wall' };
+
+function label(text, color, w = 256, h = 64, size = 30) {
+  const t = canvasTex(w, h, (g) => { g.fillStyle = '#16191ee6'; roundRect(g, 2, 2, w - 4, h - 4, 10); g.fill(); g.strokeStyle = color || '#c9d2dc'; g.lineWidth = 3; g.stroke();
+    g.fillStyle = '#f3f6f9'; g.font = `700 ${size}px Inter, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, w / 2, h / 2 + 1); });
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t.tex, depthWrite: false, transparent: true }));
+  s.scale.set(w / 256 * 0.8, h / 256 * 0.8, 1); return s;
+}
+
+// ---------- world layout ----------
+let curSite = 'garage';
+const zoneOf = id => HSx.ZONES.find(z => z.id === id);
+const zZ = zid => ROWZ[zoneOf(zid).row];
+const RACK_W = 0.6, RACK_D = 1.07, RACK_H = 2.0, PITCH = 0.62;
+// slots are laid out on the row's full length (max), so buying more floor never moves racks you already have
+const slotX = (s, zid) => (s - ((zid ? zoneOf(zid).max : 6) - 1) / 2) * PITCH;
+const rowSpan = (zid, a, n) => ({ x: (slotX(a, zid) + slotX(a + n - 1, zid)) / 2, len: n * PITCH });
+const coreKey = id => id.split(':')[1];
+const siteName = id => HSx.SITES.find(x => x.id === id).name;
+const westPos = k => new THREE.Vector3(-13.6, 0, -8.2 + k * 2.5);   // UPS + generators
+const eastPos = k => new THREE.Vector3(13.6, 0, -8.2 + k * 2.5);    // cooling plant
+const infraPos = x => (x.kind === 'cool' ? eastPos : westPos)(x.spot);
+const CORES = { coreA: new THREE.Vector3(-6.2, 0, -10.4), coreB: new THREE.Vector3(6.2, 0, -10.4) };
+const FWPOS = [new THREE.Vector3(7.6, 0, -10.4), new THREE.Vector3(8.4, 0, -10.4)];
+const ISPPOS = new THREE.Vector3(-8.4, 0, -11.6);
+const VANPOS = new THREE.Vector3(-8.5, 0, 9.2);
+const U = 0.0445, BAY_Y0 = 0.16, BAY_H = 4 * U, TOR_Y = BAY_Y0 + 8 * BAY_H + 2.5 * U;
+const UNITS = { web1: 1, web2: 1, db1: 2, gpu1: 4, gpu2: 4, sto1: 4 };
+
+const M = {
+  frame: new THREE.MeshStandardMaterial({ color: '#16181b', metalness: 0.55, roughness: 0.45 }),
+  side: new THREE.MeshStandardMaterial({ color: '#202327', metalness: 0.45, roughness: 0.55 }),
+  inner: new THREE.MeshStandardMaterial({ color: '#0b0c0e', roughness: 0.9 }),
+  blank: new THREE.MeshStandardMaterial({ color: '#1b1d20', metalness: 0.4, roughness: 0.6 }),
+  chassis: new THREE.MeshStandardMaterial({ color: '#3a3e44', metalness: 0.6, roughness: 0.4 }),
+  rail: new THREE.MeshStandardMaterial({ color: '#5b6067', metalness: 0.8, roughness: 0.3 }),
+  pduA: new THREE.MeshStandardMaterial({ color: '#8d1b1b', roughness: 0.5 }), pduB: new THREE.MeshStandardMaterial({ color: '#173f8a', roughness: 0.5 }),
+  cab: new THREE.MeshStandardMaterial({ color: '#e5e7ea', metalness: 0.25, roughness: 0.55 }),
+  cabDark: new THREE.MeshStandardMaterial({ color: '#2c3036', metalness: 0.5, roughness: 0.45 }),
+  gen: new THREE.MeshStandardMaterial({ color: '#d9dcd2', metalness: 0.3, roughness: 0.6 }),
+  grill: new THREE.MeshStandardMaterial({ color: '#2a2d31', metalness: 0.5, roughness: 0.6 }),
+  pipeB: new THREE.MeshStandardMaterial({ color: '#2f7dd8', metalness: 0.6, roughness: 0.35 }), pipeR: new THREE.MeshStandardMaterial({ color: '#c8452e', metalness: 0.6, roughness: 0.35 }),
+  glass: new THREE.MeshStandardMaterial({ color: '#cfe7ff', transparent: true, opacity: 0.16, metalness: 0.2, roughness: 0.05, depthWrite: false }),
+  slot: new THREE.MeshBasicMaterial({ color: '#2ee6ff', transparent: true, opacity: 0.16 }),
+  door: (() => { const t = canvasTex(128, 256, (g, w, h) => { g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.fillStyle = '#000'; for (let y = 10; y < h - 8; y += 7) for (let x = 8 + (y / 7 % 2) * 3; x < w - 6; x += 6) g.fillRect(x, y, 3.4, 4); }); t.tex.colorSpace = THREE.NoColorSpace; t.tex.wrapS = t.tex.wrapT = THREE.RepeatWrapping; t.tex.repeat.set(1, 1);
+    return new THREE.MeshStandardMaterial({ color: '#1a1d21', metalness: 0.7, roughness: 0.4, alphaMap: t.tex, transparent: true, alphaTest: 0.5, side: THREE.DoubleSide }); })(),
+  contact: new THREE.MeshBasicMaterial({ map: canvasTex(64, 64, (g, w, h) => { const gr = g.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2); gr.addColorStop(0, 'rgba(0,0,0,0.7)'); gr.addColorStop(0.55, 'rgba(0,0,0,0.45)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, w, h); }).tex, transparent: true, depthWrite: false }),
+  floorBuy: new THREE.MeshBasicMaterial({ color: '#ffd36a', transparent: true, opacity: 0.12 }),
+  tape: new THREE.MeshStandardMaterial({ color: '#f2c230', roughness: 0.6 }),
+  locked: new THREE.MeshBasicMaterial({ color: '#ff5767', transparent: true, opacity: 0.1 }),
+  coldTile: new THREE.MeshStandardMaterial({ map: perfTex, roughness: 0.6 }),
+};
+// perforated rack door
+M.door = new THREE.MeshStandardMaterial({ map: canvasTex(128, 512, (g, w, h) => { g.clearRect(0, 0, w, h); g.fillStyle = '#1d2024'; g.fillRect(0, 0, w, h);
+  g.globalCompositeOperation = 'destination-out'; for (let y = 24; y < h - 20; y += 7) for (let x = 12 + ((y / 7) % 2) * 3.5; x < w - 10; x += 7) { g.beginPath(); g.arc(x, y, 2.4, 0, 7); g.fill(); }
+  g.globalCompositeOperation = 'source-over'; g.fillStyle = '#9aa1a8'; g.fillRect(w - 16, h / 2 - 30, 6, 60); }).tex, transparent: true, alphaTest: 0.3, metalness: 0.5, roughness: 0.5, side: THREE.DoubleSide });
+const emis = {}; function led(c) { return emis[c] || (emis[c] = new THREE.MeshBasicMaterial({ color: c })); }
+
+// server faceplates, drawn once per model
+const faceCache = {};
+function faceMat(model) {
+  if (faceCache[model]) return faceCache[model];
+  const u = UNITS[model], W = 512, H = Math.round(42 * u); const c = HSx.cat(model);
+  const t = canvasTex(W, H, (g) => {
+    const metal = model.endsWith('2') ? '#4a4f56' : '#3c4046'; g.fillStyle = metal; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#25282c'; g.fillRect(0, 0, 18, H); g.fillRect(W - 18, 0, 18, H); // rack ears
+    g.fillStyle = '#7c838b'; [[9, 8], [9, H - 8], [W - 9, 8], [W - 9, H - 8]].forEach(([x, y]) => { g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); });
+    const sled = (x, y, w, h) => { g.fillStyle = '#1b1d20'; g.fillRect(x, y, w, h); g.fillStyle = '#5d636a'; g.fillRect(x + 1, y + 1, w - 2, 3); g.fillStyle = '#0e0f11'; for (let k = y + 6; k < y + h - 2; k += 4) g.fillRect(x + 2, k, w - 4, 1.5); g.fillStyle = '#9aa1a8'; g.fillRect(x + w / 2 - 3, y + h - 5, 6, 3); };
+    const vents = (x0, x1, y0, y1, r) => { g.fillStyle = '#121315'; for (let y = y0; y < y1; y += r * 2.6) for (let x = x0 + ((y / (r * 2.6)) % 2) * r * 1.3; x < x1; x += r * 2.6) { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); } };
+    if (model === 'web1' || model === 'web2') { for (let i = 0; i < 10; i++) sled(26 + i * 26, 5, 22, H - 10); vents(300, 470, 8, H - 6, 2.2); }
+    else if (model === 'db1') { for (let i = 0; i < 24; i++) sled(24 + i * 17.5, 5, 15, H - 10); }
+    else if (model === 'sto1') { for (let r = 0; r < 4; r++) for (let k = 0; k < 3; k++) sled(26 + k * 152, 6 + r * (H - 10) / 4, 146, (H - 10) / 4 - 4); }
+    else { vents(28, 484, 10, H - 40, 4.2); g.fillStyle = '#22252a'; g.fillRect(26, H - 36, W - 52, 28); for (let i = 0; i < 4; i++) sled(36 + i * 34, H - 34, 28, 24); g.fillStyle = model === 'gpu2' ? '#7ac943' : '#bfc5cc'; g.fillRect(W - 140, H - 28, 96, 8); }
+    g.fillStyle = '#d5d9de'; g.font = '700 9px Inter'; g.fillText(c.name.toUpperCase().slice(0, 22), 24, H - 2);
+  });
+  return (faceCache[model] = new THREE.MeshStandardMaterial({ map: t.tex, metalness: 0.45, roughness: 0.45 }));
+}
+
+// ToR + core port layouts, shared by the textures and the crosshair lookup (u,v in 0..1 on the faceplate)
+function torRect(i, n) { // i < n: access port; i >= n: uplink U1..U4
+  if (i >= n) { const k = i - n; return [0.78 + k * 0.052, 0.18, 0.78 + k * 0.052 + 0.044, 0.82]; }
+  const cols = n / 2, col = Math.floor(i / 2), row = i % 2; const x0 = 0.06, x1 = 0.74, cw = (x1 - x0) / cols;
+  return [x0 + col * cw + cw * 0.08, row ? 0.08 : 0.54, x0 + (col + 1) * cw - cw * 0.08, row ? 0.46 : 0.92];
+}
+function coreRect(i) { const card = Math.floor(i / 8), k = i % 8; const y1 = 0.9 - card * 0.2, y0 = y1 - 0.11; return [0.1 + k * 0.1, y0, 0.18 + k * 0.1, y1]; }
+function portAt(rectFn, n, uv) { for (let i = 0; i < n; i++) { const [a, b, c, d] = rectFn(i); if (uv.x >= a - 0.004 && uv.x <= c + 0.004 && uv.y >= b - 0.03 && uv.y <= d + 0.03) return i; } return -1; }
+const CORE_N = HSx.CORE_PORTS;
+const cableCol = ct => ({ cat6: '#2f6fd6', dac: '#121315', mmf: '#22c7b8', smf: '#f2c200' }[ct] || '#2f6fd6');
+function drawTorFace(g, W, H, r, hl) {
+  const n = r.tor.ports.length; g.fillStyle = r.tor.model === 'tor2' ? '#2b2f34' : '#34383e'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#1e2124'; g.fillRect(0, 0, 14, H); g.fillRect(W - 14, 0, 14, H);
+  g.fillStyle = '#c8cdd3'; g.font = '700 8px Inter'; g.fillText(r.tor.model === 'tor2' ? '32x100G' : '48x10G', 18, 10);
+  for (let i = 0; i < n + 4; i++) { const [a, b, c, d] = i < n ? torRect(i, n) : torRect(i, n); const x = a * W, y = (1 - d) * H, w = (c - a) * W, h = (d - b) * H;
+    const used = i < n ? r.tor.ports[i] : r.tor.up[i - n];
+    g.fillStyle = i >= n ? '#101214' : '#0d0e10'; g.fillRect(x, y, w, h); g.strokeStyle = '#8e959c'; g.lineWidth = 1; g.strokeRect(x + .5, y + .5, w - 1, h - 1);
+    if (used) { const ct = i < n ? ((HSx.device(st, used) || {}).nic || 'cat6') : used.ctype; g.fillStyle = cableCol(ct); g.fillRect(x + 2, y + 2, w - 4, h - 4); g.fillStyle = '#e8ecef'; g.fillRect(x + w / 2 - 1.5, y + 3, 3, 3); }
+    const live = used && (i >= n ? !st.cores.find(c => c.id === used.core).broken : (() => { const d = HSx.device(st, used); return d && !d.broken && !(d.buildLeft > 0); })());
+    g.fillStyle = live ? (i >= n ? '#3cf0ff' : '#33ff77') : used ? '#ffb020' : '#2a2d31'; g.fillRect(x + w - 5, i % 2 || i >= n ? y + h - 4 : y + 1, 3, 3);
+    if (hl === i) { g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.strokeRect(x - 1, y - 1, w + 2, h + 2); }
+  }
+  g.fillStyle = '#c8cdd3'; g.font = '700 7px Inter'; for (let k = 0; k < 4; k++) { const [a] = torRect(n + k, n); g.fillText('U' + (k + 1), a * W + 2, H - 1); }
+}
+function drawCoreFace(g, W, H, id, hl) {
+  g.fillStyle = '#25292e'; g.fillRect(0, 0, W, H);
+  for (let card = 0; card < 4; card++) { const y = (0.1 + card * 0.2) * H - 6; g.fillStyle = '#31363c'; g.fillRect(16, y, W - 32, 0.16 * H); g.fillStyle = '#9aa1a8'; g.font = '700 11px Inter'; g.fillText('LC' + (card + 1), 20, y + 14); }
+  const used = {}; st.racks.forEach(r => r.tor && r.tor.up.forEach(u => { if (u && u.core === id) used[u.port] = u; }));
+  for (let i = 0; i < CORE_N; i++) { const [a, b, c, d] = coreRect(i); const x = a * W, y = (1 - d) * H, w = (c - a) * W, h = (d - b) * H;
+    g.fillStyle = '#0d0e10'; g.fillRect(x, y, w, h); g.strokeStyle = '#8e959c'; g.strokeRect(x + .5, y + .5, w - 1, h - 1);
+    if (used[i]) { g.fillStyle = cableCol(used[i].ctype); g.fillRect(x + 3, y + 3, w - 6, h - 6); }
+    g.fillStyle = used[i] ? '#33ff77' : '#2a2d31'; g.fillRect(x + w - 7, y + 2, 4, 4);
+    g.fillStyle = '#c8cdd3'; g.font = '600 10px Inter'; g.fillText(String(i + 1), x + 2, y + h + 11);
+    if (hl === i) { g.strokeStyle = '#ffffff'; g.lineWidth = 3; g.strokeRect(x - 2, y - 2, w + 4, h + 4); g.lineWidth = 1; } }
+  const c = st.cores.find(x => x.id === id); g.fillStyle = c && c.broken ? '#ff5767' : '#33ff77'; g.fillRect(W - 40, 10, 24, 8);
+}
+
+const hitList = []; // meshes that can be looked at
+function tagHit(obj, hit) { obj.traverse(o => { if (o.isMesh && !o.userData.skip) { o.userData.hit = o.userData.hit || hit; hitList.push(o); } }); }
+function untag(obj) { obj.traverse(o => { if (o.isMesh) { const i = hitList.indexOf(o); if (i >= 0) hitList.splice(i, 1); } }); }
+hitList.push(wallScreen);
+function drop(g) { if (!g) return; untag(g); scene.remove(g); g.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+
+function buildDock() { // loading dock: roll-up door + service van
+  const dock = new THREE.Group(); dock.position.copy(VANPOS);
+  // roll-up door, rolled open so you can see the lot outside
+  const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 4.4, 20), new THREE.MeshStandardMaterial({ color: '#8d949b', metalness: .6, roughness: .4 })); roll.rotation.z = Math.PI / 2; roll.position.set(0, 3.45, 2.6); dock.add(roll);
+  box(4.2, 0.25, 0.06, new THREE.MeshStandardMaterial({ color: '#7c838a', metalness: .6, roughness: .4 }), 0, 3.12, 2.72, dock);
+  [-1, 1].forEach(s => box(0.08, 3.4, 0.14, M.rail, s * 2.15, 1.7, 2.66, dock));
+  for (let i = 0; i < 9; i++) box(0.45, 0.02, 0.6, new THREE.MeshStandardMaterial({ color: i % 2 ? '#111' : '#e0b400' }), -2 + i * 0.5, 0.012, 2.2, dock); // hazard stripe at the dock edge
+  [-1, 1].forEach(s => box(0.2, 0.6, 0.2, new THREE.MeshStandardMaterial({ color: '#e0b400' }), s * 2.3, 0.3, 2.5, dock));
+  const van = new THREE.Group(); dock.add(van);
+  const body = new THREE.MeshStandardMaterial({ color: '#f1f3f5', metalness: .35, roughness: .3 });
+  box(1.9, 1.9, 4.2, body, 0, 1.25, 0, van); box(1.92, 0.16, 4.22, new THREE.MeshStandardMaterial({ color: '#0f6fb4' }), 0, 1.0, 0, van);
+  box(1.7, 0.7, 0.05, new THREE.MeshStandardMaterial({ color: '#0d1a2a', metalness: .8, roughness: .1 }), 0, 1.75, -2.11, van);
+  [[-0.95, -1.3], [0.95, -1.3], [-0.95, 1.3], [0.95, 1.3]].forEach(([x, z]) => { const w = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.28, 18), new THREE.MeshStandardMaterial({ color: '#111' })); w.rotation.z = Math.PI / 2; w.position.set(x, 0.38, z); van.add(w); });
+  const vl = label('SERVICE VAN · TRAVEL', '#9fd7ff', 420, 64, 28); vl.position.set(0, 2.6, 0); vl.scale.set(1.5, 0.23, 1); van.add(vl);
+  scene.add(dock); tagHit(van, { kind: 'van' });
+}
+buildDock();
+// ISP demarc: provider handoff boxes on the north wall
+const demarc = new THREE.Group(); demarc.position.copy(ISPPOS); scene.add(demarc);
+function drawDemarc() {
+  while (demarc.children.length) { const c = demarc.children.pop(); untag(c); }
+  const S = st.sites[curSite];
+  S.isp.forEach((L, i) => { const P = HSx.PROVIDERS[L.prov]; const g = new THREE.Group(); g.position.set(i * 1.1, 0, 0); demarc.add(g);
+    box(0.7, 0.9, 0.22, M.cab, 0, 1.6, 0, g); box(0.6, 0.06, 0.02, led(L.up ? '#33ff77' : '#ff5767'), 0, 1.9, 0.12, g);
+    const lb = label(`${P.name.split(' ')[0].toUpperCase()} ${L.gbps}G`, L.up ? '#7ad7a0' : '#ff8a96', 300, 64, 26); lb.position.set(0, 2.3, 0.1); lb.scale.set(0.9, 0.19, 1); g.add(lb);
+    const conduit = box(0.06, 1.15, 0.06, new THREE.MeshStandardMaterial({ color: P.kind === 'Satellite' ? '#9aa1a8' : '#f2c200' }), 0, 2.7, 0, g);
+    tagHit(g, { kind: 'isp' }); });
+  if (!S.isp.length) { const lb = label('NO INTERNET PROVIDER', '#ff8a96', 380, 64, 26); lb.position.set(0, 2, 0.1); lb.scale.set(1.1, 0.19, 1); demarc.add(lb); }
+}
+const siteSign = { mesh: null };
+function gfxHigh() { try { return gq() >= 1; } catch (e) { return false; } }
+function applySiteLook() {
+  if (siteSign.mesh) scene.remove(siteSign.mesh);
+  const t = canvasTex(1024, 128, (g, w, h) => { g.fillStyle = '#23272c'; g.fillRect(0, 0, w, h); g.fillStyle = '#f3f6f9'; g.font = '700 70px "Chakra Petch", Inter'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(siteName(curSite).toUpperCase(), w / 2, h / 2 + 4); });
+  siteSign.mesh = new THREE.Mesh(new THREE.PlaneGeometry(5, 0.62), new THREE.MeshBasicMaterial({ map: t.tex })); siteSign.mesh.position.set(4, 3.6, ROOM.z - 0.17); siteSign.mesh.rotation.y = Math.PI; scene.add(siteSign.mesh);
+  const hall = curSite === 'hall';
+  floorMat.map = hall ? tileTex : concTex; floorMat.color.set(curSite === 'garage' ? '#b5ada4' : '#ffffff'); floorMat.needsUpdate = true;
+  wallMat.color.set({ garage: '#d8cfc4', warehouse: '#c9ccd0', hall: '#ffffff' }[curSite]);
+  roomLights.forEach(p => p.intensity = (curSite === 'garage' ? 15 : 22) * (gfxHigh() ? 0.5 : 1));
+}
+
+const world = { racks: {}, infra: {}, cores: {}, slots: {}, cables: [], fws: [], aisles: [], cableSig: '', zoneSig: '', fwSig: '', aisleSig: '' };
+let st = null;
+
+function buildCore(id) {
+  const g = new THREE.Group(); g.position.copy(CORES[coreKey(id)]);
+  box(RACK_W + 0.1, RACK_H + 0.1, RACK_D, M.frame, 0, (RACK_H + 0.1) / 2, 0, g);
+  const ct = canvasTex(512, 640, () => {}); g.userData.tex = ct;
+  const face = plane(RACK_W - 0.02, 0.75, new THREE.MeshStandardMaterial({ map: ct.tex, metalness: .4, roughness: .5 }), 0, 1.25, RACK_D / 2 + 0.002, g);
+  face.userData.hit = { kind: 'coreface', id };
+  for (let i = 0; i < 4; i++) box(RACK_W - 0.04, 0.12, 0.02, M.chassis, 0, 0.3 + i * 0.13, RACK_D / 2, g);
+  const lab = label(coreKey(id) === 'coreA' ? 'CORE A' : 'CORE B', '#9fd7ff'); lab.position.set(0, 2.35, 0); g.add(lab);
+  const warn = box(RACK_W + 0.12, 0.04, RACK_D + 0.02, led('#ff5767'), 0, RACK_H + 0.12, 0, g); warn.visible = false; g.userData.warn = warn;
+  scene.add(g); tagHit(g, { kind: 'core', id }); world.cores[id] = g; g.userData.sig = '';
+}
+function coreSig(id) { return st.racks.map(r => r.tor ? r.tor.up.map(u => u && u.core === id ? u.port + u.ctype : '').join() : '').join('|') + (st.cores.find(c => c.id === id).broken ? 'x' : ''); }
+function paintCore(id, hl) { const g = world.cores[id]; if (!g) return; const t = g.userData.tex; drawCoreFace(t.ctx, t.c.width, t.c.height, id, hl); t.tex.needsUpdate = true; }
+
+function rackSig(r) { return [r.model, r.face, r.blanks, r.tor ? r.tor.model + (r.tor.broken ? 'x' : '') + r.tor.ports.join(',') + JSON.stringify(r.tor.up) : '-', r.feeds.join(), r.feeds.map(f => { const u = HSx.infra(st, f); return u && !u.broken && !u.tripped && !u.out ? 1 : 0; }).join(''),
+  r.bays.map(d => d ? d.model + (d.broken ? 'x' : '') + (d.buildLeft > 0 ? 'b' : '') + d.psu + (d.patch ?? '_') + (d.nic || '') + (HSx.targetsOf(d).length ? 'a' : 'i') : '_').join(','), HSx.rackStatus(st, r) ? 0 : 1, r.hot ? 'h' : ''].join('|'); }
+function buildRack(r) {
+  drop((world.racks[r.id] || {}).g);
+  let g = new THREE.Group(); g.position.set(slotX(r.slot, r.zone), 0, zZ(r.zone)); g.rotation.y = r.face === 1 ? 0 : Math.PI;
+  const online = !HSx.rackStatus(st, r), W = RACK_W, D = RACK_D, H = RACK_H;
+  // frame: posts, top, base, side panels, back panel
+  [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sz]) => box(0.035, H, 0.035, M.frame, sx * (W / 2 - 0.018), H / 2, sz * (D / 2 - 0.018), g));
+  box(W, 0.05, D, M.frame, 0, H - 0.025, 0, g); box(W, 0.1, D, M.frame, 0, 0.05, 0, g);
+  [-1, 1].forEach(s => box(0.012, H - 0.15, D - 0.04, M.side, s * (W / 2 - 0.006), H / 2, 0, g));
+  box(W - 0.04, H - 0.15, 0.01, M.inner, 0, H / 2, -D / 2 + 0.3, g);
+  [-1, 1].forEach(s => box(0.012, H - 0.2, 0.02, M.rail, s * 0.24, H / 2, D / 2 - 0.07, g));
+  // rear vertical PDUs, A = red (left), B = blue (right); a lit strip when that UPS feed is live
+  ['A', 'B'].forEach((k, i) => { const fed = r.feeds[i]; const u = fed && HSx.infra(st, fed); const live = u && !u.broken && !u.tripped && !u.out;
+    const p = box(0.05, 1.6, 0.05, i ? M.pduB : M.pduA, (i ? 1 : -1) * 0.22, 0.95, -D / 2 + 0.05, g);
+    for (let k2 = 0; k2 < 12; k2++) box(0.02, 0.03, 0.01, M.inner, (i ? 1 : -1) * 0.22, 0.3 + k2 * 0.12, -D / 2 + 0.077, g);
+    box(0.03, 0.05, 0.012, led(!fed ? '#2a2d31' : live ? '#33ff77' : '#ff5767'), (i ? 1 : -1) * 0.22, 1.78, -D / 2 + 0.078, g); });
+  const zFace = D / 2 - 0.075;
+  r.bays.forEach((d, i) => {
+    const y0 = BAY_Y0 + i * BAY_H;
+    if (!d) { if (r.blanks) for (let k = 0; k < 4; k++) box(0.5, U - 0.003, 0.01, M.blank, 0, y0 + (k + 0.5) * U, zFace, g); return; }
+    const u = UNITS[d.model], h = u * U - 0.003, yc = y0 + h / 2;
+    const rg = g; { const bg = new THREE.Group(); bg.userData.dev = d.id; rg.add(bg); g = bg; }   // each server is its own group so it can slide in on its rails
+    box(0.5, h, 0.72, M.chassis, 0, yc, zFace - 0.37, g);
+    const f = plane(0.5, h, faceMat(d.model), 0, yc, zFace + 0.002, g); f.userData.hit = { kind: 'server', id: d.id, rack: r.id };
+    if (d.buildLeft > 0) { const lid = box(0.5, 0.01, 0.72, new THREE.MeshBasicMaterial({ color: '#ffb020', transparent: true, opacity: 0.55 }), 0, y0 + u * U, zFace - 0.37, g); }
+    // app asset tag on the left ear, status + NIC LEDs on the right
+    box(0.012, Math.min(h, 0.03), 0.004, led(HSx.APPS[HSx.cat(d.model).app].color), -0.238, yc, zFace + 0.004, g);
+    const ok = online && !d.broken && !(d.buildLeft > 0) && d.patch != null && HSx.powered(st, r, d);
+    box(0.008, 0.008, 0.004, led(d.broken ? '#ff3344' : d.buildLeft > 0 ? '#ffb020' : ok ? '#33ff77' : '#ffb020'), 0.205, yc + h / 2 - 0.012, zFace + 0.004, g).userData.glow = 1;
+    if (ok) { const act = box(0.008, 0.008, 0.004, led('#7fe3ff'), 0.19, yc + h / 2 - 0.012, zFace + 0.004, g); act.userData.glow = 1; act.userData.blink = d.id; }   // disk/net activity, blinks with load
+    box(0.016, 0.012, 0.012, led(d.patch != null ? '#33ff77' : '#3a3d42'), 0.228, yc, zFace + 0.006, g);  // NIC port
+    // rear: power supplies with their own LEDs
+    for (let p = 0; p < 2; p++) { const has = p < d.psu; box(0.07, Math.max(0.03, h - 0.01), 0.02, has ? M.chassis : M.blank, (p ? 1 : -1) * 0.17, yc, -D / 2 + 0.26, g);
+      if (has) box(0.01, 0.01, 0.004, led(HSx.powered(st, r, d) ? '#33ff77' : '#ffb020'), (p ? 1 : -1) * 0.17, yc, -D / 2 + 0.249, g); }
+    // the rest of the bay: blanking panels or an open gap
+    g = rg;
+    if (u < 4 && r.blanks) for (let k = u; k < 4; k++) box(0.5, U - 0.003, 0.01, M.blank, 0, y0 + (k + 0.5) * U, zFace, g);
+  });
+  // brush panel + ToR switch with a live port faceplate
+  box(0.5, 2 * U - 0.004, 0.01, M.blank, 0, TOR_Y - 1.5 * U, zFace, g);
+  let tor = null;
+  if (r.tor) { box(0.5, U - 0.003, 0.5, M.chassis, 0, TOR_Y, zFace - 0.25, g);
+    const ct = canvasTex(512, 48, () => {}); drawTorFace(ct.ctx, 512, 48, r); tor = { ct };
+    const f = plane(0.5, U - 0.003, new THREE.MeshStandardMaterial({ map: ct.tex, metalness: 0.4, roughness: 0.5 }), 0, TOR_Y, zFace + 0.003, g); f.userData.hit = { kind: 'torface', rack: r.id }; tor.face = f; }
+  // vertical cable manager on the right front with the patch cables
+  box(0.03, H - 0.3, 0.06, M.frame, 0.275, H / 2, zFace - 0.02, g);
+  const patchMeshes = [];
+  if (r.tor) r.bays.forEach((d, i) => { if (!d || d.patch == null) return; const y0 = BAY_Y0 + i * BAY_H + UNITS[d.model] * U / 2;
+    const [a, b, c2, dd] = torRect(d.patch, r.tor.ports.length); const px = -0.25 + (a + c2) / 2 * 0.5, py = TOR_Y - U / 2 + (b + dd) / 2 * U;
+    const under = TOR_Y - U * 0.75 - (d.patch % 2 ? 0 : 0.006) - (d.patch / r.tor.ports.length) * 0.012;
+    const pts = [new THREE.Vector3(0.228, y0, zFace + 0.008), new THREE.Vector3(0.25, y0, zFace + 0.035), new THREE.Vector3(0.272, y0 + 0.04, zFace + 0.015), new THREE.Vector3(0.272, under - 0.03, zFace + 0.015), new THREE.Vector3(0.24, under, zFace + 0.028), new THREE.Vector3(px + 0.01, under, zFace + 0.03), new THREE.Vector3(px, py - 0.006, zFace + 0.018), new THREE.Vector3(px, py, zFace + 0.006)];
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, 'centripetal'), 40, 0.0022, 5, false), new THREE.MeshStandardMaterial({ color: cableCol(d.nic), roughness: .6 })); tube.userData.skip = true; g.add(tube); patchMeshes.push(tube); });
+  // front door (perforated), status light bar on top
+  const top = box(0.2, 0.012, 0.03, led(r.hot ? '#ff3344' : online ? '#33ff77' : '#ffb020'), 0, H + 0.006, D / 2 - 0.05, g); top.userData.glow = 2;
+  // perforated front door on a hinge (left side); it swings open when you walk up to the rack
+  const hinge = new THREE.Group(); hinge.position.set(-W / 2 + 0.01, 0, D / 2 + 0.012); g.add(hinge);
+  const door = plane(W - 0.03, H - 0.12, M.door, (W - 0.03) / 2, H / 2, 0, hinge); door.userData.skip = true;
+  const backDoor = plane(W - 0.03, H - 0.12, M.door, 0, H / 2, -D / 2 - 0.012, g); backDoor.rotation.y = Math.PI; backDoor.userData.skip = true;
+  box(0.02, 0.3, 0.03, M.frame, W - 0.07, H / 2, 0.02, hinge).userData.skip = true;  // handle
+  // soft contact shadow on the floor
+  const cs = plane(W + 0.5, D + 0.5, M.contact, 0, 0.006, 0, g); cs.rotation.x = -Math.PI / 2; cs.userData.skip = true;
+  const lab = label(r.label, online ? '#7ad7a0' : '#ffcf73', 160, 56, 30); lab.position.set(0, H + 0.25, D / 2 - 0.1); lab.scale.set(0.34, 0.12, 1); g.add(lab);
+  scene.add(g); tagHit(g, { kind: 'rack', id: r.id }); world.racks[r.id] = { g, sig: rackSig(r), top, tor, hinge };
+  fxRack(r, g);
+}
+function paintTor(rid, hl) { const w = world.racks[rid]; const r = HSx.rack(st, rid); if (!w || !w.tor || !r || !r.tor) return; drawTorFace(w.tor.ct.ctx, 512, 48, r, hl); w.tor.ct.tex.needsUpdate = true; }
+
+function infraSig(x) { return [x.model, x.broken, x.tripped, x.out, x.state, x.fuel < 0.2, x.filter < 0.3, (x.charge * 10) | 0].join(); }
+function buildInfra(x) {
+  drop((world.infra[x.id] || {}).g);
+  const g = new THREE.Group(); const c = HSx.cat(x.model); g.position.copy(infraPos(x)); g.rotation.y = x.kind === 'cool' ? -Math.PI / 2 : Math.PI / 2;
+  const bad = x.broken || x.tripped || x.out;
+  if (x.kind === 'ups') { // battery cabinets + power module with a display
+    const big = x.model === 'ups2';
+    for (let k = 0; k < (big ? 3 : 2); k++) box(0.6, 2.0, 0.85, M.cabDark, (k - (big ? 1 : 0.5)) * 0.62, 1.0, 0, g);
+    const disp = canvasTex(128, 64, (g2) => { g2.fillStyle = '#081a10'; g2.fillRect(0, 0, 128, 64); g2.fillStyle = bad ? '#ff5767' : '#4dff88'; g2.font = '700 18px Inter'; g2.fillText(x.out ? 'BATT 0%' : x.tripped ? 'OVERLOAD' : (x.charge * 100).toFixed(0) + '% BATT', 6, 26); g2.font = '600 13px Inter'; g2.fillText((x.load || 0).toFixed(1) + '/' + c.kw + ' kW', 6, 50); });
+    plane(0.26, 0.13, new THREE.MeshBasicMaterial({ map: disp.tex }), -(big ? 0.62 : 0.31), 1.55, 0.426, g);
+    for (let k = 0; k < 6; k++) box(0.5, 0.012, 0.01, M.grill, (big ? 0.62 : 0.31), 0.4 + k * 0.2, 0.428, g);
+  } else if (x.kind === 'gen') {
+    if (x.model === 'gen3') { const v = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 2.2, 28), M.cab); v.position.y = 1.1; g.add(v); const dome = new THREE.Mesh(new THREE.SphereGeometry(0.75, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), M.cab); dome.position.y = 2.2; g.add(dome); box(0.5, 0.06, 0.02, led(bad ? '#ff5767' : '#33ff77'), 0, 1.4, 0.76, g); }
+    else { const L = x.model === 'gen2' ? 2.3 : 1.9; box(L, 1.5, 1.05, M.gen, 0, 0.8, 0, g); box(L + 0.05, 0.08, 1.1, M.cabDark, 0, 0.04, 0, g);
+      for (let k = 0; k < 10; k++) box(0.012, 0.9, 0.01, M.grill, -L / 2 + 0.15 + k * 0.08, 0.85, 0.53, g);
+      const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.9, 12), M.rail); stack.position.set(L / 2 - 0.3, 1.95, -0.2); g.add(stack);
+      box(0.2, 0.12, 0.012, led(x.broken ? '#ff5767' : x.state === 'run' ? '#33ff77' : x.state === 'starting' ? '#ffb020' : '#3a3d42'), L / 2 - 0.35, 1.2, 0.53, g); }
+  } else if (x.kind === 'solar') { // inverter cabinet for the rooftop array, with a little panel on top
+    box(0.9, 1.6, 0.6, M.cab, 0, 0.8, 0, g);
+    const pv = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.04, 0.7), new THREE.MeshStandardMaterial({ color: '#1d2f5a', metalness: 0.6, roughness: 0.25 })); pv.position.set(0, 1.75, 0); pv.rotation.x = -0.35; g.add(pv);
+    for (let k = 1; k < 4; k++) box(0.012, 0.045, 0.7, M.grill, -0.55 + k * 0.275, 1.76, 0, g).rotation.x = -0.35;
+    box(0.2, 0.08, 0.012, led(x.broken ? '#ff5767' : '#ffc928'), 0, 1.3, 0.31, g);
+  } else if (x.kind === 'battery') { // lithium battery bank: three tall cabinets, charge bar lit
+    for (let k = 0; k < 3; k++) box(0.6, 2.0, 0.8, M.cabDark, (k - 1) * 0.62, 1.0, 0, g);
+    const lit = Math.round((x.charge || 0) * 8); for (let k = 0; k < 8; k++) box(0.3, 0.06, 0.012, led(k < lit ? '#2fe08a' : '#2a3038'), 0, 0.5 + k * 0.12, 0.41, g);
+  } else { // cooling
+    const cls = c.cls;
+    if (cls === 'Immersion') { box(1.5, 1.0, 0.9, M.cabDark, 0, 0.5, 0, g); const liq = box(1.4, 0.02, 0.8, new THREE.MeshStandardMaterial({ color: '#7fd0ff', transparent: true, opacity: .6, metalness: .2, roughness: .05 }), 0, 0.98, 0, g); }
+    else if (cls === 'Liquid') { box(0.8, 2.0, 1.0, M.cab, 0, 1.0, 0, g); [-0.15, 0.15].forEach((dx, k) => { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.6, 10), k ? M.pipeR : M.pipeB); p.position.set(dx, 2.8, -0.3); g.add(p); }); }
+    else { const tall = cls === 'In-row' ? [0.6, 2.0, 1.1] : x.model === 'air2' ? [1.8, 2.0, 0.9] : [1.4, 1.95, 0.9];
+      box(tall[0], tall[1], tall[2], M.cab, 0, tall[1] / 2, 0, g);
+      for (let k = 0; k < 12; k++) box(tall[0] - 0.1, 0.012, 0.01, M.grill, 0, 0.25 + k * 0.12, tall[2] / 2 + 0.006, g);
+      const fan = new THREE.Group(); fan.position.set(0, tall[1] + 0.02, 0); g.add(fan); for (let k = 0; k < 3; k++) { const bl = box(0.5, 0.01, 0.07, M.grill, 0, 0, 0, fan); bl.rotation.y = k * Math.PI / 3; } g.userData.fan = fan; }
+    box(0.2, 0.08, 0.012, led(x.broken ? '#ff5767' : x.filter < 0.3 ? '#ffb020' : '#7fd3ff'), 0, 1.7, 0.56, g);
+  }
+  const short = { ups: 'UPS ', gen: x.model === 'gen3' ? 'REACTOR ' : 'GEN ', cool: '', solar: 'SOLAR ', battery: 'BATTERY ' }[x.kind] + (x.kind === 'cool' ? c.cls.toUpperCase() + ' ' : '') + x.id;
+  const lab = label(short, bad ? '#ff8a96' : '#c9d2dc', 260, 56, 26); lab.position.set(0, 2.7, 0); lab.scale.set(0.8, 0.17, 1); g.add(lab);
+  scene.add(g); tagHit(g, { kind: x.kind, id: x.id }); world.infra[x.id] = { g, sig: infraSig(x) };
+}
+function buildSlots() {
+  Object.values(world.slots).forEach(drop); world.slots = {};
+  HSx.ZONES.filter(z => z.site === curSite).forEach(z => {
+    if (!st.zones[z.id]) {
+      const sp = rowSpan(z.id, 0, z.slots); const m = new THREE.Group(); box(sp.len, 0.01, 1.3, M.locked, 0, 0.01, 0, m);
+      const lab = label(`${z.name} · Level ${z.lvl} · ${money(z.price)}`, '#ff8a96', 512, 64, 28); lab.position.set(0, 1.2, 0); lab.scale.set(2.2, 0.28, 1); m.add(lab);
+      m.position.set(sp.x, 0, zZ(z.id)); scene.add(m); tagHit(m, { kind: 'locked', zone: z.id }); world.slots['L' + z.id] = m; return;
+    }
+    const have = HSx.zoneSlots(st, z.id);
+    if (HSx.floorLeft(st, z.id) >= HSx.FLOOR_STEP) {   // next strip of floor you can buy, taped off
+      const sp = rowSpan(z.id, have, HSx.FLOOR_STEP); const m = new THREE.Group();
+      box(sp.len - 0.04, 0.008, RACK_D + 0.2, M.floorBuy, 0, 0.008, 0, m);
+      [-1, 1].forEach(k => { box(sp.len - 0.04, 0.012, 0.05, M.tape, 0, 0.012, k * (RACK_D + 0.2) / 2, m); box(0.05, 0.012, RACK_D + 0.2, M.tape, k * (sp.len - 0.04) / 2, 0.012, 0, m); });
+      [-0.25, 0.25].forEach(dx => { const post = new THREE.Group(); box(0.05, 0.9, 0.05, M.tape, 0, 0.45, 0, post); box(0.28, 0.05, 0.28, M.frame, 0, 0.025, 0, post); post.position.set(dx * sp.len, 0, -HSx.ROW_FACE[z.row] * 0.6); m.add(post); });
+      const lab = label(`+${HSx.FLOOR_STEP} rack slots · ${money(HSx.floorPrice(st, z.id))}`, '#ffd36a', 420, 64, 28); lab.position.set(0, 1.15, 0); lab.scale.set(1.4, 0.21, 1); m.add(lab);
+      m.position.set(sp.x, 0, zZ(z.id)); scene.add(m); tagHit(m, { kind: 'floor', zone: z.id }); world.slots['F' + z.id] = m;
+    }
+    for (let s = 0; s < have; s++) if (HSx.slotFree(st, z.id, s)) {
+      const m = new THREE.Group(); box(RACK_W, 0.012, RACK_D, M.slot, 0, 0.01, 0, m);
+      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(RACK_W, 0.02, RACK_D)), new THREE.LineBasicMaterial({ color: '#2ee6ff' })); edge.position.y = 0.02; m.add(edge);
+      const face = HSx.ROW_FACE[z.row]; const arrow = box(0.08, 0.014, 0.25, led('#2ee6ff'), 0, 0.02, face * 0.35, m);
+      m.position.set(slotX(s, z.id), 0, zZ(z.id)); scene.add(m); tagHit(m, { kind: 'slot', zone: z.id, slot: s }); world.slots[z.id + s] = m;
+    }
+  });
+}
+// cold aisles: perforated tiles in front of each row, containment roof + end doors when bought
+function buildAisles() {
+  world.aisles.forEach(drop); world.aisles = [];
+  HSx.ZONES.filter(z => z.site === curSite && st.zones[z.id]).forEach(z => {
+    const face = HSx.ROW_FACE[z.row], zc = zZ(z.id) + face * (RACK_D / 2 + 0.6), sp = rowSpan(z.id, 0, HSx.zoneSlots(st, z.id)), len = sp.len;
+    const g = new THREE.Group(); g.position.set(sp.x, 0, zc);
+    const tiles = plane(len, 0.6, M.coldTile, 0, 0.004, 0, g); tiles.rotation.x = -Math.PI / 2;
+    if (st.contain[z.id]) { const roof = box(len, 0.02, 1.2, M.glass, 0, RACK_H + 0.01, 0, g); [-1, 1].forEach(s => { box(0.03, RACK_H, 1.2, M.glass, s * len / 2, RACK_H / 2, 0, g); box(0.04, RACK_H, 0.04, M.frame, s * len / 2, RACK_H / 2, 0.6, g); box(0.04, RACK_H, 0.04, M.frame, s * len / 2, RACK_H / 2, -0.6, g); }); }
+    scene.add(g); world.aisles.push(g);
+  });
+}
+function buildFirewalls() {
+  world.fws.forEach(drop); world.fws = [];
+  st.fws.filter(f => f.site === curSite).forEach((f, i) => {
+    const g = new THREE.Group(); g.position.copy(FWPOS[i]); box(RACK_W - 0.05, 1.2, 0.8, M.frame, 0, 0.6, 0, g);
+    const c = HSx.cat(f.model); const n = f.model === 'fw3' ? 3 : f.model === 'fw2' ? 2 : 1;
+    for (let k = 0; k < n; k++) { box(0.5, 2 * U, 0.5, M.chassis, 0, 0.8 + k * 0.12, 0.13, g); for (let p = 0; p < 8; p++) box(0.02, 0.014, 0.01, led(f.broken ? '#ff3344' : '#33ff77'), -0.18 + p * 0.045, 0.8 + k * 0.12, 0.385, g); }
+    const lab = label('FW ' + (i ? 'B' : 'A') + (st.fws.filter(x => x.site === curSite).length > 1 ? ' · HA' : ''), f.broken ? '#ff8a96' : '#c9d2dc', 220, 56, 26); lab.position.set(0, 1.6, 0); lab.scale.set(0.6, 0.15, 1); g.add(lab);
+    scene.add(g); tagHit(g, { kind: 'firewall', id: f.id }); world.fws.push(g);
+  });
+}
+
+// cables: power + cooling + uplinks run up into the overhead trays, across, and down
+const CABLE = { power: { c: '#232528', r: 0.016, y: 2.55 }, powerB: { c: '#1f3f8f', r: 0.016, y: 2.58 }, cool: { c: '#2f7dd8', r: 0.04, y: 2.95 } };
+function rackPoint(r, local) { const p = new THREE.Vector3(...local); if (r.face !== 1) { p.x = -p.x; p.z = -p.z; } return p.add(new THREE.Vector3(slotX(r.slot, r.zone), 0, zZ(r.zone))); }
+function corePortPoint(core, port) { const [a, b, c, d] = coreRect(port); const p = CORES[coreKey(core)]; return new THREE.Vector3(p.x - (RACK_W - 0.02) / 2 + (a + c) / 2 * (RACK_W - 0.02), 1.25 - 0.375 + (b + d) / 2 * 0.75, p.z + RACK_D / 2 + 0.01); }
+function trayPath(from, to, y) {
+  const pts = [from.clone(), new THREE.Vector3(from.x, y, from.z), new THREE.Vector3(to.x, y, from.z), new THREE.Vector3(to.x, y, to.z), to.clone()];
+  if (to.z > -9.9) pts.splice(3, 0); // straight drops
+  return roundedPath(pts.filter((p, i) => i === 0 || p.distanceTo(pts[i - 1]) > 0.001), 0.16);
+}
+// neat cable runs: every corner is a gentle bend, like a cable laid over a tray edge
+function roundedPath(pts, rad) {
+  const path = new THREE.CurvePath(); let cur = pts[0].clone();
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i], next = pts[i + 1];
+    if (!next) { path.add(sagLine(cur, p)); break; }
+    const a = p.clone().sub(cur), b = next.clone().sub(p), r = Math.min(rad, a.length() / 2, b.length() / 2);
+    const inP = p.clone().sub(a.normalize().multiplyScalar(r)), outP = p.clone().add(b.normalize().multiplyScalar(r));
+    if (cur.distanceTo(inP) > 0.001) path.add(sagLine(cur, inP));
+    path.add(new THREE.QuadraticBezierCurve3(inP, p.clone(), outP)); cur = outP;
+  }
+  return path;
+}
+const sagLine = (a, b) => new THREE.LineCurve3(a, b);   // runs inside trays lie flat
+const velcroGeo = new THREE.TorusGeometry(1, 0.22, 5, 10), velcroMat = new THREE.MeshStandardMaterial({ color: '#1b1e22', roughness: 0.9 });
+function buildCables() {
+  world.cables.forEach(c => { scene.remove(c.mesh); c.mesh.geometry.dispose(); c.balls.forEach(b => scene.remove(b)); }); world.cables = [];
+  st.racks.filter(r => r.site === curSite).forEach(r => {
+    const add = (from, to, y, col, rad, op, type, tag) => { const path = trayPath(from, to, y);
+      const mesh = new THREE.Mesh(new THREE.TubeGeometry(path, Math.max(16, Math.round(path.getLength() * 3)), rad, 6, false), new THREE.MeshStandardMaterial({ color: col, roughness: 0.55, transparent: !!op, opacity: op || 1 })); scene.add(mesh);
+      const balls = [];
+      if (type === 'net') { const cols = [...new Set(r.bays.filter(d => d && HSx.targetsOf(d).length && !d.broken).map(d => d.assign === 'agent' ? '#ff3fb4' : HSx.APPS[HSx.cat(d.model).app].color))];
+        cols.forEach((c, i) => { for (let n = 0; n < 2; n++) { const b = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), led(c)); b.userData.u = (i * 0.37 + n * 0.5) % 1; b.visible = view === 2; scene.add(b); balls.push(b); } }); }
+      // velcro wraps every 0.7 m along the cable so runs read as tidy bundles
+      const L = path.getLength(), n = Math.floor(L / 0.7); let wraps = null;
+      if (n > 0 && gq() >= 1) { wraps = new THREE.InstancedMesh(velcroGeo, velcroMat, n); const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), zAxis = new THREE.Vector3(0, 0, 1);
+        for (let i = 0; i < n; i++) { const u = (i + 0.5) / n, p = path.getPointAt(u), tg = path.getTangentAt(u); q.setFromUnitVectors(zAxis, tg); m4.compose(p, q, new THREE.Vector3(rad * 1.5, rad * 1.5, rad * 1.5)); wraps.setMatrixAt(i, m4); }
+        mesh.add(wraps); }
+      world.cables.push({ mesh, balls, path, rack: r.id, type, tag }); };
+    r.feeds.forEach((f, i) => { const x = HSx.infra(st, f); if (!x) return; const p = infraPos(x); add(rackPoint(r, [(i ? 0.22 : -0.22), RACK_H, -RACK_D / 2 + 0.05]), new THREE.Vector3(p.x + 0.45, 1.8, p.z), 2.5 + i * 0.03, i ? '#1f3f8f' : '#8d1b1b', 0.014, 0, 'power', i ? 'B' : 'A'); });
+    if (r.cool) { const x = HSx.infra(st, r.cool); if (x) { const p = infraPos(x); add(rackPoint(r, [0, RACK_H, 0]), new THREE.Vector3(p.x - 0.5, 2.0, p.z), 2.95, '#2f7dd8', 0.035, 0.6, 'cool'); } }
+    if (r.tor) r.tor.up.forEach((u, k) => { if (!u) return; const [a, b, c, d] = torRect(r.tor.ports.length + k, r.tor.ports.length);
+      const from = rackPoint(r, [-0.25 + (a + c) / 2 * 0.5, TOR_Y, RACK_D / 2 - 0.06]);
+      add(from, corePortPoint(u.core, u.port), 2.72 + k * 0.02, cableCol(u.ctype), u.ctype === 'cat6' || u.ctype === 'dac' ? 0.008 : 0.005, 0, 'net', u.ctype); });
+  });
+}
+function syncScene() {
+  if (!Object.keys(world.cores).length) ['coreA', 'coreB'].forEach(k => buildCore(curSite + ':' + k));
+  Object.keys(world.cores).forEach(id => { const s = coreSig(id); if (world.cores[id].userData.sig !== s) { world.cores[id].userData.sig = s; paintCore(id); } world.cores[id].userData.warn.visible = st.cores.find(c => c.id === id).broken; });
+  const zs = curSite + JSON.stringify(st.zones) + JSON.stringify(st.extra) + st.racks.length; if (zs !== world.zoneSig) { world.zoneSig = zs; buildSlots(); }
+  const as = curSite + JSON.stringify(st.zones) + JSON.stringify(st.extra) + JSON.stringify(st.contain); if (as !== world.aisleSig) { world.aisleSig = as; buildAisles(); }
+  st.racks.filter(r => r.site === curSite).forEach(r => { const w = world.racks[r.id]; if (!w || w.sig !== rackSig(r)) buildRack(r); });
+  st.infra.filter(x => x.site === curSite).forEach(x => { const w = world.infra[x.id]; if (!w || w.sig !== infraSig(x)) buildInfra(x); });
+  const fs = curSite + st.fws.map(f => f.id + f.model + f.broken + f.site).join(); if (fs !== world.fwSig) { world.fwSig = fs; buildFirewalls(); }
+  const ds = curSite + JSON.stringify(st.sites[curSite].isp); if (ds !== world.ispSig) { world.ispSig = ds; drawDemarc(); }
+  const cs = curSite + st.racks.filter(r => r.site === curSite).map(r => r.id + r.face + r.feeds.join() + r.cool + (r.tor ? JSON.stringify(r.tor.up) : '') + r.bays.map(d => d && HSx.targetsOf(d).length ? HSx.cat(d.model).app : '').join('')).join('|');
+  if (cs !== world.cableSig) { world.cableSig = cs; buildCables(); if (view) applyView(); }
+}
+
+// ---------- customer wall texture ----------
+function shapePath(g, shape, x, y, s) {
+  g.beginPath();
+  if (shape === 'circle') g.arc(x, y, s, 0, Math.PI * 2);
+  else if (shape === 'square') g.rect(x - s, y - s, s * 2, s * 2);
+  else if (shape === 'triangle') { g.moveTo(x, y - s); g.lineTo(x + s, y + s * .85); g.lineTo(x - s, y + s * .85); g.closePath(); }
+  else { for (let i = 0; i < 6; i++) { const a = Math.PI / 3 * i + Math.PI / 6; g[i ? 'lineTo' : 'moveTo'](x + Math.cos(a) * s, y + Math.sin(a) * s); } g.closePath(); }
+}
+function slaPct(cu) { return cu.sla.totT ? cu.sla.upT / cu.sla.totT * 100 : 100; }
+function drawWall() {
+  const g = wallC.ctx, W = wallC.c.width, H = wallC.c.height;
+  g.fillStyle = '#05080d'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#e8f1fb'; g.font = '700 36px "Chakra Petch", Inter'; g.textBaseline = 'top'; g.fillText('CUSTOMER WALL', 30, 20);
+  const here = st.customers.filter(c => c.site === curSite), S = st.sites[curSite];
+  g.fillStyle = '#9fb3cc'; g.font = '600 23px Inter';
+  g.fillText(`${siteName(curSite)} · ${here.length} here · uplink ${(S.traffic || 0).toFixed(1)}/${S.cap || 0} Gbps · grid ${S.grid.up ? 'OK' : 'DOWN'} · PUE ${(S.pue || 0).toFixed(2)} · ${money((st.lastNet || 0) * 60)}/min net`, 380, 30);
+  const cols = 4, cw = (W - 60) / cols, ch = 200;
+  if (!here.length) { g.fillStyle = '#5d7391'; g.font = '600 32px Inter'; g.fillText('No customers at this site yet. Open the tablet [T] or press E here to sign one.', 30, 120); }
+  here.slice(0, 8).forEach((cu, i) => {
+    const x = 30 + (i % cols) * cw, y = 80 + Math.floor(i / cols) * (ch + 10);
+    const open = cu.reqs.filter(r => r.open).length; const allOk = cu.apps.every(a => a.ok); const pct = slaPct(cu), risk = pct < cu.sla.target;
+    g.fillStyle = '#0c141f'; roundRect(g, x, y, cw - 14, ch, 12); g.fill(); g.lineWidth = 3; g.strokeStyle = allOk ? (open || risk ? '#ffb020' : '#2fe08a') : '#ff5767'; g.stroke();
+    g.fillStyle = '#eaf4ff'; g.font = '700 25px "Chakra Petch", Inter'; g.fillText(cu.name, x + 14, y + 10);
+    g.fillStyle = open ? '#ffb020' : '#7dffbe'; g.font = '700 18px Inter'; g.fillText(open ? `${open} REQUEST${open > 1 ? 'S' : ''} · -${open * 25}%` : money(cu.rate * 60 || 0) + '/min', x + 14, y + 42);
+    g.fillStyle = risk ? '#ff8a96' : '#9fb3cc'; g.fillText(`SLA ${cu.sla.target}% · ${pct.toFixed(2)}%`, x + 200, y + 42);
+    cu.apps.forEach((a, k) => {
+      const ay = y + 76 + k * 40, A = HSx.APPS[a.type];
+      g.fillStyle = A.color; shapePath(g, A.shape, x + 28, ay + 12, 10); g.fill();
+      const p = Math.min(1, a.delivered / a.need);
+      g.fillStyle = '#1b283b'; g.fillRect(x + 48, ay + 4, cw - 84, 14); g.fillStyle = a.ok ? A.color : '#ff5767'; g.fillRect(x + 48, ay + 4, (cw - 84) * p, 14);
+      g.fillStyle = '#c7d6ea'; g.font = '600 16px Inter'; g.fillText(`${a.delivered.toLocaleString()} / ${a.need.toLocaleString()}${a.type === 'S' ? ' TB' : ' IOPS'} · load ${Math.round((a.util || 0) * 100)}% · VLAN ${a.vlan}`, x + 48, ay + 20);
+    });
+  });
+  wallC.tex.needsUpdate = true;
+}
+
+// ---------- player ----------
+const P = { pos: new THREE.Vector3(0, 1.7, 9), yaw: 0, pitch: -0.05 };
+const keys = {};
+let locked = false, playing = false, uiOpen = false, cableMode = null, speed = 1, talking = false;
+function solids() {
+  const out = [];
+  st.racks.filter(r => r.site === curSite).forEach(r => out.push([slotX(r.slot, r.zone), zZ(r.zone), RACK_W / 2, RACK_D / 2]));
+  st.infra.filter(x => x.site === curSite).forEach(x => { const p = infraPos(x); out.push([p.x, p.z, 0.6, 1.2]); });
+  Object.values(CORES).forEach(p => out.push([p.x, p.z, 0.4, 0.6])); out.push([VANPOS.x, VANPOS.z, 1.1, 2.3]);
+  st.fws.filter(f => f.site === curSite).forEach((f, i) => out.push([FWPOS[i].x, FWPOS[i].z, 0.3, 0.45]));
+  return out;
+}
+function collide(p) {
+  const R = 0.28; p.x = Math.max(-ROOM.x + 0.5, Math.min(ROOM.x - 0.5, p.x)); p.z = Math.max(-ROOM.z + 0.7, Math.min(ROOM.z - 0.5, p.z));
+  for (const [x, z, hx, hz] of solids()) { const dx = p.x - x, dz = p.z - z, ox = hx + R - Math.abs(dx), oz = hz + R - Math.abs(dz);
+    if (ox > 0 && oz > 0) { if (ox < oz) p.x += Math.sign(dx || 1) * ox; else p.z += Math.sign(dz || 1) * oz; } }
+}
+canvas.addEventListener('click', () => {
+  if (!playing || uiOpen) return;
+  if (!locked && !touch && canvas.requestPointerLock) { try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (e) {} }
+  if (locked) use();
+});
+document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; });
+let drag = null;
+canvas.addEventListener('pointerdown', e => { if (!playing || uiOpen || locked) return; drag = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0 }; });
+addEventListener('pointermove', e => {
+  if (locked && !uiOpen) { P.yaw -= e.movementX * 0.0022; P.pitch = Math.max(-1.3, Math.min(1.3, P.pitch - e.movementY * 0.0022)); return; }
+  if (drag && e.pointerId === drag.id) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.moved += Math.abs(dx) + Math.abs(dy); P.yaw -= dx * 0.005; P.pitch = Math.max(-1.3, Math.min(1.3, P.pitch - dy * 0.005)); drag.x = e.clientX; drag.y = e.clientY; }
+});
+addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) { if (drag.moved < 6 && !touch) use(); drag = null; } });
+addEventListener('keydown', e => {
+  if (!playing) return; const k = e.key.toLowerCase();
+  if (k === 'escape') { if (miniOpen) return; if (cableMode) { cableMode = null; showMode(); return; } if (uiOpen) closePanel(); return; }
+  if (uiOpen) { if (k === 't' && panelKind === 'tablet') closePanel(); return; }
+  keys[k] = true; if (k === 'e') use(); if (k === 't' || k === 'tab') { e.preventDefault(); openTablet(); } if (k === 'q') ping(); if (k === 'g') cycleView(); if (k === 'v' && !talking) { talking = true; if (NET.voice.room && !NET.voice.micOn) { talking = 'ptt'; void NET.voice.setMic(true); } }
+});
+const pttUp = () => { if (talking === 'ptt') void NET.voice.setMic(false); talking = false; };
+addEventListener('keyup', e => { const k = e.key.toLowerCase(); keys[k] = false; if (k === 'v') pttUp(); });
+const stickV = { x: 0, y: 0 };
+if (touch) {
+  const stick = $('stick'), knob = $('knob'); let sid = null, c0 = null;
+  stick.addEventListener('pointerdown', e => { sid = e.pointerId; const r = stick.getBoundingClientRect(); c0 = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; stick.setPointerCapture(sid); });
+  stick.addEventListener('pointermove', e => { if (e.pointerId !== sid) return; let dx = e.clientX - c0.x, dy = e.clientY - c0.y; const L = Math.hypot(dx, dy), m = 50; if (L > m) { dx *= m / L; dy *= m / L; } stickV.x = dx / m; stickV.y = dy / m; knob.style.transform = `translate(${dx}px,${dy}px)`; });
+  const end = () => { sid = null; stickV.x = stickV.y = 0; knob.style.transform = ''; }; stick.addEventListener('pointerup', end); stick.addEventListener('pointercancel', end);
+  $('tUse').onclick = () => use(); $('tView').onclick = () => cycleView(); $('tTab').onclick = () => openTablet(); $('tPing').onclick = () => ping();
+  $('tTalk').onpointerdown = () => { if (NET.voice.room && !NET.voice.micOn) { talking = 'ptt'; void NET.voice.setMic(true); } }; $('tTalk').onpointerup = pttUp;
+}
+
+// ---------- looking + using (ports are picked from where the crosshair hits the faceplate) ----------
+const ray = new THREE.Raycaster(); ray.far = 5.5;
+let lookHit = null, lookPort = -1, hlKey = '';
+function updateLook() {
+  ray.setFromCamera({ x: 0, y: 0 }, camera);
+  const h = ray.intersectObjects(hitList, false)[0];
+  lookHit = h ? h.object.userData.hit : null; lookPort = -1;
+  if (lookHit && h.uv) { if (lookHit.kind === 'torface') { const r = HSx.rack(st, lookHit.rack); if (r && r.tor) lookPort = portAt(i => torRect(i, r.tor.ports.length), r.tor.ports.length + 4, h.uv); }
+    else if (lookHit.kind === 'coreface') lookPort = portAt(coreRect, CORE_N, h.uv); }
+  const key = lookHit && (lookHit.kind === 'torface' || lookHit.kind === 'coreface') ? lookHit.kind + (lookHit.rack || lookHit.id) + ':' + lookPort : '';
+  if (key !== hlKey) { const [pk, pid] = hlKey.split(':')[0].match(/^(torface|coreface)(.*)$/)?.slice(1) || []; if (pk === 'torface') paintTor(pid); if (pk === 'coreface') paintCore(pid);
+    hlKey = key; if (key) { if (lookHit.kind === 'torface') paintTor(lookHit.rack, lookPort); else paintCore(lookHit.id, lookPort); } }
+  const L = $('look');
+  if (!lookHit || uiOpen) { L.style.display = 'none'; return; }
+  L.style.display = 'block'; L.innerHTML = lookText(lookHit);
+}
+const K = k => `<i class="k">${k}</i>`;
+const red = s => `<span style="color:#ff8a96">${s}</span>`, amb = s => `<span style="color:#ffcf73">${s}</span>`, grn = s => `<span style="color:#7dffbe">${s}</span>`;
+function portName(r, i) { const n = r.tor.ports.length; return i >= n ? 'uplink U' + (i - n + 1) : 'port ' + (i + 1); }
+function lookText(h) {
+  if (cableMode) {
+    if (cableMode.type === 'patch') {
+      if (h.kind !== 'torface' || h.rack !== cableMode.rack) return `Look at this rack's ToR switch ports · ${K('Esc')} cancel`;
+      const r = HSx.rack(st, h.rack); if (lookPort < 0) return 'Aim at a port';
+      if (lookPort >= r.tor.ports.length) return amb('Uplink ports are for core cables');
+      return r.tor.ports[lookPort] ? amb(portName(r, lookPort) + ' is in use') : `${K('E')} Plug ${cableMode.ctype === 'dac' ? 'DAC' : 'Cat6'} patch into <b>${portName(r, lookPort)}</b>`;
+    }
+    if (cableMode.type === 'net') { if (h.kind !== 'coreface' && h.kind !== 'core') return `Walk to Core A or B and aim at a free port · ${K('Esc')} cancel`;
+      if (h.kind === 'core' || lookPort < 0) return 'Aim at a port on the line cards';
+      const id = h.id; return HSx.corePortFree(st, id, lookPort) ? `${K('E')} Plug ${HSx.CABLES[cableMode.ctype].name} into <b>${id.endsWith('A') ? 'Core A' : 'Core B'} port ${lookPort + 1}</b>` : amb('Port ' + (lookPort + 1) + ' is in use'); }
+    const want = { power: 'ups', cool: 'cool' }[cableMode.type];
+    if (h.kind === want) return `${K('E')} Plug ${cableMode.type === 'cool' ? 'cooling line' : 'PDU ' + (HSx.rack(st, cableMode.rack).feeds.length ? 'B' : 'A') + ' whip'} into <b>${esc(h.id)}</b>`;
+    return `Look at ${want === 'ups' ? 'a UPS' : 'a cooling unit'} · ${K('Esc')} cancel`;
+  }
+  if (h.kind === 'server') { const d = HSx.device(st, h.id); if (!d) return ''; const c = HSx.cat(d.model), sp = HSx.spec(d); return `<b>${esc(c.name)}</b> · ${sp.tb ? sp.tb + ' TB' : sp.iops.toLocaleString() + ' IOPS'} · ${Math.round(HSx.devWatts(d))} W · load ${Math.round((d.util || 0) * 100)}% · ${d.psu === 2 ? 'dual PSU' : amb('single PSU')} · ${d.patch != null ? 'NIC on port ' + (d.patch + 1) : red('NIC not patched')}<br>${K('E')} Open rack`; }
+  if (h.kind === 'torface') { const r = HSx.rack(st, h.rack); if (!r || lookPort < 0) return `<b>ToR switch</b> · ${K('E')} Open rack`; const n = r.tor.ports.length;
+    if (lookPort >= n) { const u = r.tor.up[lookPort - n]; return `<b>${portName(r, lookPort)}</b> · ${u ? `${HSx.CABLES[u.ctype].name} to ${u.core.endsWith('A') ? 'Core A' : 'Core B'} port ${u.port + 1}` : 'empty'} · ${K('E')} ${u ? 'Open rack' : 'Run uplink from here'}`; }
+    const did = r.tor.ports[lookPort]; const d = did && HSx.device(st, did); return `<b>${portName(r, lookPort)}</b> · ${d ? esc(HSx.cat(d.model).name) + ' bay ' + (r.bays.indexOf(d) + 1) : 'empty'} · ${K('E')} Open rack`; }
+  if (h.kind === 'rack') { const r = HSx.rack(st, h.id); if (!r) return ''; const s = HSx.rackStatus(st, r); return `<b>Rack ${r.label}</b> · ${r.bays.filter(Boolean).length}/8 bays · ${r.temp.toFixed(0)}°C · ${(HSx.rackHeat(st, r)).toFixed(1)} kW heat${HSx.rackWrong(r) ? ' · ' + red('facing the hot aisle') : ''} · ${s ? amb(esc(s)) : grn('Online')}<br>${K('E')} Open rack`; }
+  if (h.kind === 'slot' && readyKit()) return `Empty slot ${h.zone}${h.slot + 1} · ${K('E')} <b>Unpack ordered rack kit here</b>`;
+  if (h.kind === 'slot') return `Empty slot ${h.zone}${h.slot + 1} · arrow = front faces the cold aisle · ${K('E')} Place rack (${money(HSx.cat('rack1').price)})`;
+  if (h.kind === 'floor') { const z = zoneOf(h.zone); return `<b>Buy floor space</b> · ${z.name} grows to ${HSx.zoneSlots(st, z.id) + HSx.FLOOR_STEP} of ${z.max} rack slots · ${K('E')} Buy (${money(HSx.floorPrice(st, z.id))})`; }
+  if (h.kind === 'locked') { const z = HSx.ZONES.find(z => z.id === h.zone); return `<b>${z.name}</b> locked · needs level ${z.lvl} and ${money(z.price)}${st.level >= z.lvl ? '<br>' + K('E') + ' Unlock' : ''}`; }
+  if (h.kind === 'ups') { const x = HSx.infra(st, h.id), c = HSx.cat(x.model); return `<b>${c.name}</b> · ${(x.load || 0).toFixed(1)}/${c.kw} kW · battery ${(x.charge * 100).toFixed(0)}% (health ${(x.health * 100).toFixed(0)}%)${x.broken ? ' · ' + red('FAILED') : x.tripped ? ' · ' + amb('TRIPPED') : x.out ? ' · ' + red('EMPTY') : ''}<br>${K('E')} Open`; }
+  if (h.kind === 'gen') { const x = HSx.infra(st, h.id), c = HSx.cat(x.model); return `<b>${c.name}</b> · ${x.state === 'run' ? grn('running') : x.state === 'starting' ? amb('starting ' + x.startLeft + 's') : 'standby'} · fuel ${(x.fuel * 100).toFixed(0)}%${x.broken ? ' · ' + red('BROKEN') : ''}<br>${K('E')} Open`; }
+  if (h.kind === 'cool') { const x = HSx.infra(st, h.id), c = HSx.cat(x.model); return `<b>${c.name}</b> · heat ${(x.heat || 0).toFixed(1)}/${(x.cap || c.kw).toFixed(1)} kW · up to ${c.dens} kW per rack${c.liquid ? '' : ' · filter ' + (x.filter * 100).toFixed(0) + '%'}${x.broken ? ' · ' + red('BROKEN') : ''}<br>${K('E')} Open`; }
+  if (h.kind === 'core' || h.kind === 'coreface') { const c = st.cores.find(c => c.id === h.id); const n = st.racks.reduce((a, r) => a + (r.tor ? r.tor.up.filter(u => u && u.core === h.id).length : 0), 0);
+    return `<b>${c.name}</b> · ${n}/${CORE_N} ports used${lookPort >= 0 ? ' · port ' + (lookPort + 1) : ''} · ${c.broken ? red('DOWN, reboot needed') : 'healthy'}<br>${K('E')} ${c.broken ? 'Reboot' : 'Inspect'}`; }
+  if (h.kind === 'van') return `<b>Service van</b> · drive to another site · ${K('E')} Sites`;
+  if (h.kind === 'wall') return `<b>Customer wall</b> · ${K('E')} Customers`;
+  if (h.kind === 'isp') return `<b>Internet providers</b> at ${siteName(curSite)} · ${(st.sites[curSite].traffic || 0).toFixed(1)}/${st.sites[curSite].cap} Gbps · ${K('E')} Network`;
+  if (h.kind === 'firewall') { const f = st.fws.find(x => x.id === h.id); return `<b>${HSx.cat(f.model).name}</b>${st.fws.filter(x => x.site === curSite).length > 1 ? ' · HA pair' : ' · no standby'} · ${f.broken ? red('FAILED') : 'healthy'} · ${K('E')} Network`; }
+  return '';
+}
+function use() {
+  if (!playing || uiOpen || !lookHit) return; const h = lookHit;
+  if (cableMode) {
+    const m = cableMode;
+    if (m.type === 'patch') { if (h.kind !== 'torface' || h.rack !== m.rack || lookPort < 0 || lookPort >= HSx.rack(st, m.rack).tor.ports.length) { toast('Aim at a free access port on this rack\'s ToR switch', 'warn'); return; }
+      if (HSx.patchServer(st, m.dev, lookPort, m.ctype)) toast(`Patched into port ${lookPort + 1}`, 'good'); else toast('That port is taken or you are out of money', 'bad'); cableMode = null; showMode(); syncScene(); return; }
+    if (m.type === 'net') { if (h.kind !== 'coreface' || lookPort < 0) { toast('Aim at a free port on a core switch line card', 'warn'); return; }
+      if (HSx.cable(st, m.rack, 'net', h.id, m.ctype, m.up, lookPort)) toast(`Uplink U${m.up + 1} → ${h.id.endsWith('A') ? 'Core A' : 'Core B'} port ${lookPort + 1}`, 'good'); else toast(st.pro && HSx.CABLES[m.ctype].optic ? 'Pro networking: buy optics for this cable in the Shop first' : 'Could not plug in there', 'bad');
+      cableMode = null; showMode(); syncScene(); return; }
+    const want = { power: 'ups', cool: 'cool' }[m.type];
+    if (h.kind !== want) { toast('That is not a ' + (want === 'ups' ? 'UPS' : 'cooling unit'), 'warn'); return; }
+    if (HSx.cable(st, m.rack, m.type, h.id)) toast(`Cable run: ${HSx.rack(st, m.rack).label} → ${h.id}`, 'good'); else toast('Could not plug in there', 'bad');
+    cableMode = null; showMode(); syncScene(); return;
+  }
+  if (h.kind === 'rack' || h.kind === 'server') openRack(h.rack || h.id);
+  else if (h.kind === 'torface') { const r = HSx.rack(st, h.rack); const n = r.tor.ports.length;
+    if (lookPort >= n && !r.tor.up[lookPort - n]) { cableMode = { rack: r.id, type: 'net', ctype: r.tor.model === 'tor2' ? 'mmf' : 'cat6', up: lookPort - n }; showMode(); } else openRack(r.id); }
+  else if (h.kind === 'slot' && readyKit()) { const r = HSx.placeKit(st, readyKit().id, h.zone, h.slot); if (r) { toast('Kit unpacked into ' + r.label + '. Servers come pre-patched. Run power, cooling and uplinks.', 'good'); syncScene(); } }
+  else if (h.kind === 'slot') { const r = HSx.buyRack(st, h.zone, h.slot, 'rack1'); if (r) { toast('Rack ' + r.label + ' placed facing the cold aisle. Open it to add a switch and servers.', 'good'); syncScene(); } else toast('Not enough money', 'bad'); }
+  else if (h.kind === 'floor') { const z = zoneOf(h.zone), p = HSx.floorPrice(st, z.id); approve(p, z.name + ' floor', () => { if (HSx.buyFloor(st, z.id)) { toast(`${z.name} now has ${HSx.zoneSlots(st, z.id)} rack slots`, 'good'); syncScene(); } else toast('Not enough money', 'bad'); }); }
+  else if (h.kind === 'locked') { const z = zoneOf(h.zone); approve(z.price, z.name, () => { if (HSx.unlockZone(st, h.zone)) syncScene(); else toast('Need the level and the money first', 'warn'); }); }
+  else if (['ups', 'gen', 'cool', 'solar', 'battery'].includes(h.kind)) openInfra(h.id);
+  else if (h.kind === 'core' || h.kind === 'coreface') openCore(h.id);
+  else if (h.kind === 'wall') openTablet('customers');
+  else if (h.kind === 'van') openTablet('sites');
+  else if (h.kind === 'firewall' || h.kind === 'isp') openTablet('network');
+}
+function showMode() {
+  const m = $('mode'); if (!cableMode) { m.style.display = 'none'; return; }
+  const c = cableMode, r = HSx.rack(st, c.rack);
+  const txt = c.type === 'patch' ? `Holding a ${c.ctype === 'dac' ? 'DAC' : 'Cat6'} patch cable from the server's NIC. Aim at a free port on ${r.label}'s ToR switch and press E.`
+    : c.type === 'net' ? `Running ${HSx.CABLES[c.ctype].name} from ${r.label} U${c.up + 1}. Walk to Core A or B, aim at a free port and press E.`
+    : c.type === 'cool' ? `Running a cooling line from ${r.label}. Walk to a cooling unit and press E.` : `Running PDU ${r.feeds.length ? 'B' : 'A'} power whip from ${r.label}. Walk to a UPS and press E.`;
+  m.style.display = 'block'; m.textContent = txt + ' Esc cancels.';
+}
+
+// ---------- panels ----------
+let panelKind = null, panelArg = null, panelTick = 0, panelHover = false, panelTouch = 0;
+const openBays = new Set(), closedBays = new Set();
+$('panel').addEventListener('pointerenter', () => panelHover = true); $('panel').addEventListener('pointerleave', () => panelHover = false);
+$('panel').addEventListener('pointerdown', () => panelTouch = performance.now(), true);
+const panelBusy = () => panelHover || performance.now() - panelTouch < 2500 || /SELECT|INPUT/.test((document.activeElement || {}).tagName || '') || (panelKind === 'tablet' && /shop|network/.test(panelArg || tabletTab));
+function openPanel(kind, arg, html) { panelKind = kind; panelArg = arg; uiOpen = true; if (locked) document.exitPointerLock(); $('panelBody').innerHTML = html; $('panelBody').scrollTop = 0; $('panel').classList.add('show'); bindPanel(); }
+function closePanel() { $('panel').classList.remove('show'); uiOpen = false; panelKind = null; }
+$('panel').addEventListener('click', e => { if (e.target.id === 'panel') closePanel(); });
+function refreshPanel() { if (!uiOpen) return; const sc = $('panelBody').scrollTop; const map = { rack: rackHTML, infra: infraHTML, core: coreHTML, tablet: tabletHTML }; if (map[panelKind]) { $('panelBody').innerHTML = map[panelKind](panelArg); bindPanel(); $('panelBody').scrollTop = sc; } }
+function act(fn) { return () => { fn(); syncScene(); refreshPanel(); }; }
+const shapeSVG = (t) => { const A = HSx.APPS[t]; const p = { hexagon: '<polygon points="7,0 13,3.5 13,10.5 7,14 1,10.5 1,3.5"/>', circle: '<circle cx="7" cy="7" r="6"/>', triangle: '<polygon points="7,1 13,13 1,13"/>', square: '<rect x="1" y="1" width="12" height="12"/>' }[A.shape]; return `<svg class="shape" viewBox="0 0 14 14" aria-hidden="true" fill="${A.color}">${p}</svg>`; };
+function targetsFor(type) { const out = [['idle', 'Idle · rents on spot market']]; st.customers.forEach(cu => cu.apps.forEach((a, i) => { if (a.type === type) out.push([cu.id + ':' + i, `${cu.name} · app ${i} (${HSx.APPS[a.type].name})`]); })); if (type === 'G') out.push(['agent', 'Agent Ops (AI products)']); return out; }
+const pct = (a, b) => Math.min(100, (a || 0) / (b || 1) * 100);
+const bar = (v, max, col) => `<div class="bar"><i style="width:${pct(v, max)}%;background:${col || 'var(--cy)'}"></i></div>`;
+function portMap(r) {
+  const n = r.tor.ports.length; let cells = '';
+  const order = []; for (let i = 0; i < n; i += 2) order.push(i); for (let i = 1; i < n; i += 2) order.push(i); for (let i = n; i < n + 4; i++) order.push(i);
+  for (const i of order) { const up = i >= n; const v = up ? r.tor.up[i - n] : r.tor.ports[i]; const d = !up && v && HSx.device(st, v);
+    const ct = up ? v && v.ctype : d && d.nic; const ttl = up ? (v ? `U${i - n + 1}: ${HSx.CABLES[v.ctype].name} to ${v.core.endsWith('A') ? 'Core A' : 'Core B'} port ${v.port + 1}` : `U${i - n + 1} empty`) : (d ? `Port ${i + 1}: ${HSx.cat(d.model).name} bay ${r.bays.indexOf(d) + 1}` : `Port ${i + 1} free`);
+    cells += `<span title="${esc(ttl)}" style="grid-column:${up ? n / 2 + 1 + (i - n) : Math.floor(i / 2) + 1};grid-row:${up ? '1 / span 2' : i % 2 + 1};display:grid;place-items:center;height:${up ? 44 : 21}px;border-radius:3px;font:700 9px Inter;background:${v ? cableCol(ct) : '#0b0e12'};color:${v ? '#fff' : '#5d6b7c'};border:1px solid ${up ? '#5d7391' : '#2b3746'};${up && i === n ? 'margin-left:8px' : ''}">${up ? 'U' + (i - n + 1) : i + 1}</span>`; }
+  return `<div style="overflow-x:auto"><div style="display:grid;grid-template-columns:repeat(${n / 2},minmax(20px,1fr)) repeat(4,34px);gap:2px;min-width:${n / 2 * 22 + 150}px">${cells}</div></div>`;
+}
+function rackHTML(rid) {
+  const r = HSx.rack(st, rid); if (!r) return ''; const s = HSx.rackStatus(st, r); const cool = r.cool && HSx.infra(st, r.cool); const cc = cool && HSx.cat(cool.model);
+  const models = ['web1', 'db1', 'gpu1', 'sto1', 'web2', 'gpu2'].filter(m => HSx.unlocked(st, m));
+  const heat = HSx.rackHeat(st, r), wrong = HSx.rackWrong(r), empty = r.bays.filter(d => !d).length;
+  const bays = r.bays.map((d, i) => {
+    if (!d) return `<div class="bay"><span class="dot" style="background:#3b4a60"></span><b>Bay ${i + 1}</b><span style="color:var(--mut)">empty (4U)</span><span style="flex:1"></span><label class="tag" for="bm${i}">Model</label><select id="bm${i}">${models.map(m => `<option value="${m}">${esc(HSx.cat(m).name)}</option>`).join('')}</select>
+      <button data-buy="${i}" title="Arrives ready, dual PSU">Prebuilt</button><button data-self="${i}" title="Cheaper, single PSU, assembled in ${HSx.BUILD_SECS} s">Build it</button></div>`;
+    const c = HSx.cat(d.model), sp = HSx.spec(d); const cur = d.assign ? (d.assign === 'agent' ? 'agent' : d.assign.cust + ':' + d.assign.app) : 'idle';
+    const cu = d.assign && d.assign !== 'agent' ? st.customers.find(x => x.id === d.assign.cust) : null;
+    const ip = cu ? `${HSx.serverIp(cu, d.assign.app, i)}/24 · VLAN ${1000 + cu.n * 10 + d.assign.app}${d.pool === 'dedicated' ? ' · dedicated' : ''}` : d.assign === 'agent' ? 'Agent Ops pool' : 'no route';
+    const life = Math.min(1, d.age / c.life); const on = !s && !d.broken && !(d.buildLeft > 0) && d.patch != null && HSx.powered(st, r, d);
+    if (d.buildLeft > 0) return `<div class="bay"><span class="dot" style="background:#ffb020"></span>${shapeSVG(c.app)}<div style="flex:1"><b>${esc(c.name)}</b> <span style="color:#ffd27a">${d.buildWhat === 'upgrade' ? 'fitting a new part' : 'assembling from parts'} · ${d.buildLeft}s left</span><div class="bar" style="margin-top:4px;width:200px"><i style="width:${(1 - d.buildLeft / (d.buildWhat === 'upgrade' ? HSx.PART_SECS : HSx.BUILD_SECS)) * 100}%;background:#ffb020"></i></div></div></div>`;
+    const parts = HSx.partSlots(d).map(sl => { const tier = d.parts[sl] || 0, nx = HSx.PARTS[sl][tier + 1];
+      return `<span class="tag" style="margin:2px 4px 2px 0">${esc(HSx.partName(d, sl))}</span>${nx ? (HSx.partOk(st, sl, tier + 1) ? `<button data-part="${d.id}:${sl}" style="min-height:30px;padding:0 8px;font-size:12px">→ ${esc(HSx.partName(d, sl, tier + 1))} ${money(nx.p)}</button>` : st.level < nx.l ? `<span class="tag">🔒 ${esc(HSx.partName(d, sl, tier + 1))} · L${nx.l}</span>` : `<button data-license="part:${sl}:${tier + 1}" ${HSx.licenseState(st, 'part:' + sl + ':' + (tier + 1)) === 'ready' ? '' : 'disabled'} style="min-height:30px;padding:0 8px;font-size:12px">🔒 Unlock ${esc(HSx.partName(d, sl, tier + 1))} ${money(HSx.licenseCost('part:' + sl + ':' + (tier + 1)).money)} + ${HSx.licenseCost('part:' + sl + ':' + (tier + 1)).xp} XP</button>`) : ''}`; }).join(' ');
+    const vms = st.level >= HSx.VM_LEVEL && d.assign && d.assign !== 'agent' ? `<div style="margin-top:6px"><b>VMs</b> ${HSx.targetsOf(d).length}/${sp.vms} (RAM sets the limit): ${d.vms.map((t, k) => { const c2 = st.customers.find(x => x.id === t.cust); return `<span class="tag">${esc(c2 ? c2.name : '?')} app ${t.app}</span><button data-unvm="${d.id}:${k}" style="min-height:26px;padding:0 6px;font-size:11px">x</button>`; }).join(' ')}
+      ${HSx.targetsOf(d).length < sp.vms ? `<label class="tag" for="vm${i}">Add VM</label><select id="vm${i}" data-vm="${d.id}"><option value="">Pick an app</option>${targetsFor(c.app).filter(([v]) => v !== 'idle' && v !== 'agent' && v !== cur && !d.vms.some(t => t.cust + ':' + t.app === v)).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>` : ''}</div>` : st.level < HSx.VM_LEVEL ? `<div style="margin-top:4px;color:var(--mut);font-size:12px">VMs unlock at level ${HSx.VM_LEVEL}</div>` : '';
+    const open = openBays.has(d.id) || (!closedBays.has(d.id) && (d.patch == null || d.broken));
+    return `<details class="bay" data-bayd="${d.id}" ${open ? 'open' : ''} style="display:block"><summary style="display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none"><span class="dot" style="background:${d.broken ? '#ff5767' : on ? '#2fe08a' : '#ffb020'}"></span>${shapeSVG(c.app)}<div style="flex:1"><b>Bay ${i + 1} · ${esc(c.name)}</b> <span style="color:var(--mut)">${sp.tb ? sp.tb + ' TB' : sp.iops.toLocaleString() + ' IOPS'} · ${Math.round(HSx.devWatts(d))}/${sp.watts} W · load ${Math.round((d.util || 0) * 100)}% · ${esc(ip)}</span>
+      <div class="bar" style="margin-top:4px;width:160px" title="Wear"><i style="width:${life * 100}%;background:${life > 0.8 ? '#ff5767' : life > 0.6 ? '#ffb020' : '#2ee6ff'}"></i></div></div>
+      ${d.patch == null ? '<span class="tag no">NIC not patched</span>' : `<span class="tag">port ${d.patch + 1} · ${d.nic === 'dac' ? 'DAC' : 'Cat6'}</span>`}${d.psu === 1 ? ' <span class="tag op">single PSU</span>' : ''}
+      ${d.broken ? `<button class="warn" data-repair="${d.id}">Repair ${money(HSx.repairCost(d.model))}</button><button data-replace="${d.id}">Replace</button>` : `<label class="tag" for="as${i}">Route</label><select id="as${i}" data-assign="${d.id}">${targetsFor(c.app).map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`}</summary>
+      <div style="padding:8px 4px 2px 22px"><div><b>Parts</b> ${parts}</div>
+      <div style="margin-top:6px"><b>Power</b> ${d.psu === 2 ? '<span class="tag ok">Dual PSU: survives losing PDU A or B</span>' : `<span class="tag op">Single PSU on PDU A</span> <button data-psu="${d.id}" style="min-height:30px">Add second PSU ${money(HSx.PSU_PRICE)}</button>`}</div>
+      <div style="margin-top:6px"><b>Network</b> ${d.patch == null ? `${r.tor ? `<button class="pri" data-patch="${d.id}:cat6" style="min-height:30px">Plug in Cat6 by hand</button> <button data-patch="${d.id}:dac" style="min-height:30px">Plug in DAC by hand</button> <button data-autopatch="${d.id}" style="min-height:30px">Next free port</button>` : 'Install a ToR switch first'}` : `NIC → ToR port ${d.patch + 1} (${d.nic === 'dac' ? 'DAC twinax' : 'Cat6'}) <button data-unpatch="${d.id}" style="min-height:30px">Unplug</button>`}</div>${vms}</div></details>`;
+  }).join('');
+  const feed = k => { const f = r.feeds[k]; const u = f && HSx.infra(st, f); return `<p>PDU ${k ? 'B (blue)' : 'A (red)'}: ${u ? `<b>${u.id}</b> ${!u.broken && !u.tripped && !u.out ? grn('live') : red('down')} <button data-unplug="power:${f}">Unplug</button>` : 'not connected'}</p>`; };
+  const tor = r.tor; const uplinks = tor ? tor.up.map((u, k) => `<div class="row" style="margin:3px 0"><span class="tag">U${k + 1}</span>${u ? `${esc(HSx.CABLES[u.ctype].name)} → ${u.core.endsWith('A') ? 'Core A' : 'Core B'} port ${u.port + 1} <button data-unplug="net:${k}" style="min-height:30px">Unplug</button>` :
+    `<label class="tag" for="ct${k}">Cable</label><select id="ct${k}">${Object.entries(HSx.CABLES).map(([ck, C]) => `<option value="${ck}" ${ck === (tor.model === 'tor2' ? 'mmf' : 'cat6') ? 'selected' : ''}>${esc(C.name)} · ${C.gbps}G · ${money(C.price)}${C.optic ? (st.pro ? ' + 2 ' + HSx.OPTICS[C.optic].name + ' from stock' : ' + optics ' + money(HSx.OPTICS[C.optic].price * 2)) : ''}</option>`).join('')}</select><button class="pri" data-uplink="${k}" style="min-height:30px">Run to a core port</button>`}</div>`).join('') : '';
+  return `<button class="close" data-close>Close</button><h2>Rack ${esc(r.label)}</h2><p class="sub">${s ? '<span class="tag no">' + esc(s) + '</span>' : '<span class="tag ok">Online</span>'} · ${(HSx.rackWatts(r) / 1000).toFixed(2)} kW draw · ${heat.toFixed(2)} kW heat · ${r.temp.toFixed(1)}°C · uplink ${(r.gbps || 0).toFixed(2)}/${r.link || 0} Gbps</p>
+  <div class="grid" style="margin-bottom:12px">
+   <div class="card"><h3>Power (A/B PDUs)</h3>${feed(0)}${feed(1)}${r.feeds.length < 2 ? `<button class="pri" data-run="power">Run PDU ${r.feeds.length ? 'B' : 'A'} to a UPS</button>` : ''}</div>
+   <div class="card"><h3>Cooling</h3><p>${cool ? `<b>${cool.id}</b> ${esc(cc.cls)} · sheds up to ${cc.dens} kW per rack ${heat > cc.dens ? red('· this rack is too dense') : ''} <button data-unplug="cool:${cool.id}">Unplug</button>` : 'Not connected'}</p>${!cool ? '<button class="pri" data-run="cool">Run cooling line</button>' : ''}</div>
+   <div class="card"><h3>Airflow</h3><p>${wrong ? red('Front faces the hot aisle: +40% heat.') : grn('Front faces the cold aisle.')} ${r.blanks ? 'Blanking panels fitted.' : empty && empty < 8 ? amb(`${empty} open bays leak hot air (+${empty * 5}% heat).`) : ''} ${st.contain[r.zone] ? 'Aisle contained (-23% heat).' : ''}</p>
+     <button data-turn>Turn rack around ${money(100)}</button> ${!r.blanks ? `<button data-blanks>Fit blanking panels ${money(HSx.BLANK_PRICE)}</button>` : ''}</div>
+   <div class="card"><h3>ToR switch</h3><p>${tor ? `${esc(HSx.cat(tor.model).name)} · ${tor.ports.filter(Boolean).length}/${tor.ports.length} ports · ${tor.broken ? red('failed') : 'healthy'}` : 'None. Servers patch into it, and it uplinks to the cores.'}</p>
+     ${!tor ? `<button class="pri" data-tor="tor1">Install ${money(900)}</button>` : tor.broken ? `<button class="warn" data-repair="${tor.id}">Repair ${money(HSx.repairCost(tor.model))}</button>` : tor.model === 'tor1' ? `${HSx.unlocked(st, 'tor2') ? `<button data-tor="tor2">Upgrade to 100G ${money(4200)}</button>` : unlockBtn('tor2')}` : ''}</div>
+  </div>
+  ${tor ? `<div class="card" style="margin-bottom:12px"><div class="row"><h3 style="margin:0;flex:1">Switch ports</h3><button data-patchall>Patch every server (next free ports)</button></div><p style="margin:6px 0">Each server's NIC needs a patch cable into a ToR port. Uplinks U1-U4 go to numbered ports on Core A or B. You can also walk up, aim at a port and press E.</p>${portMap(r)}<div style="margin-top:8px">${uplinks}</div></div>` : ''}
+  <div class="row" style="margin-bottom:8px"><h3 style="margin:0;flex:1">Bays</h3><button data-auto>Auto-route idle servers to customers</button></div><div class="bays">${bays}</div>`;
+}
+function infraHTML(iid) {
+  const x = HSx.infra(st, iid); const c = HSx.cat(x.model);
+  const wear = `<div class="card"><h3>Upkeep</h3><p>Wear ${(Math.min(1, x.age / c.life) * 100).toFixed(0)}%</p>${x.broken ? `<button class="warn" data-repair="${iid}">Repair ${money(HSx.repairCost(x.model))}</button> ` : ''}${x.tripped ? '<button class="warn" data-reset>Reset breaker</button> ' : ''}<button data-replace="${iid}">Replace ${money(c.price * 0.6)}</button></div>`;
+  const head = (stTxt, extra) => `<button class="close" data-close>Close</button><h2>${esc(c.name)} <span class="tag">${esc(iid)}</span></h2><p class="sub">${stTxt}${extra || ''}</p>`;
+  if (x.kind === 'ups') { const racks = st.racks.filter(r => r.feeds.includes(iid)); const S = st.sites[x.site];
+    return head(x.broken ? '<span class="tag no">Failed</span>' : x.tripped ? '<span class="tag op">Tripped by overload</span>' : x.out ? '<span class="tag no">Battery empty</span>' : '<span class="tag ok">Online</span>', ` · grid ${S.grid.up ? 'on' : '<span style="color:#ff8a96">DOWN</span>'} · feeds ${racks.length} rack feed${racks.length === 1 ? '' : 's'}: ${racks.map(r => r.label + (r.feeds[0] === iid ? ' A' : ' B')).join(', ') || 'none'}`) +
+    `<div class="grid"><div class="card"><h3>Load</h3><p>${(x.load || 0).toFixed(2)} of ${c.kw} kW</p>${bar(x.load, c.kw, x.load > c.kw * .85 ? '#ff5767' : 'var(--cy)')}</div>
+     <div class="card"><h3>Battery</h3><p>${(x.charge * 100).toFixed(0)}% charged · health ${(x.health * 100).toFixed(0)}% · holds about ${Math.round(c.batt * x.health * (x.load ? Math.min(1, c.kw / 2 / x.load) : 1) / 60)} min at this load</p>${bar(x.charge, 1, x.charge < .3 ? '#ff5767' : '#2fe08a')}<button data-batt style="margin-top:6px">Swap battery strings ${money(c.price * 0.2)}</button></div>${wear}</div>`; }
+  if (x.kind === 'gen') { return head(x.broken ? '<span class="tag no">Broken</span>' : `<span class="tag ${x.state === 'run' ? 'ok' : x.state === 'starting' ? 'op' : ''}">${x.state === 'run' ? 'Running' : x.state === 'starting' ? 'Starting ' + x.startLeft + 's' : 'Standby'}</span>`, c.prime ? ' · prime power: runs all the time and cuts your grid bill' : ' · starts by itself when the grid drops; UPS batteries cover the gap') +
+    `<div class="grid"><div class="card"><h3>Output</h3><p>${(x.load || 0).toFixed(1)} of ${c.kw} kW · start time ${c.start}s</p>${bar(x.load, c.kw)}</div>
+     <div class="card"><h3>Fuel</h3><p>${c.fuelUse ? (x.fuel * 100).toFixed(0) + '%' : 'Reactor, no refuel'}</p>${c.fuelUse ? `${bar(x.fuel, 1, x.fuel < .25 ? '#ff5767' : '#ffb020')}<button data-refuel style="margin-top:6px">Refuel ${money((1 - x.fuel) * 300)}</button> <button data-gentest>Run a test start</button>` : ''}</div>${wear}</div>`; }
+  if (x.kind === 'solar') { const S = st.sites[x.site];
+    return head(x.broken ? '<span class="tag no">Inverter failed</span>' : '<span class="tag ok">Online</span>', ` · ${esc(HSx.weather(st, x.site).name)} · ${esc(HSx.touName(st))}`) +
+      `<div class="grid"><div class="card"><h3>Output now</h3><p>${(S.solar || 0).toFixed(1)} kW of ${c.kw} kW peak (whole site)</p>${bar(S.solar || 0, c.kw, '#ffc928')}</div>${wear}</div>`; }
+  if (x.kind === 'battery') { const S = st.sites[x.site];
+    return head(x.broken ? '<span class="tag no">Failed</span>' : '<span class="tag ok">Online</span>', ` · ${esc(HSx.touName(st))} · charges at night, helps at the peak`) +
+      `<div class="grid"><div class="card"><h3>Charge</h3><p>${Math.round((x.charge || 0) * 100)}% of ${c.kwh} kWh · ${(S.batt || 0) < 0 ? 'giving ' + (-S.batt).toFixed(1) + ' kW' : (S.batt || 0) > 0 ? 'charging ' + S.batt.toFixed(1) + ' kW' : 'idle'}</p>${bar(x.charge || 0, 1, '#2fe08a')}</div>${wear}</div>`; }
+  const racks = st.racks.filter(r => r.cool === iid);
+  return head(x.broken ? '<span class="tag no">Broken</span>' : '<span class="tag ok">Running</span>', ` · ${esc(c.cls)} · ${racks.length} rack${racks.length === 1 ? '' : 's'}: ${racks.map(r => r.label).join(', ') || 'none'}`) +
+    `<div class="grid"><div class="card"><h3>Heat load</h3><p>${(x.heat || 0).toFixed(2)} of ${(x.cap || c.kw).toFixed(1)} kW (season ${HSx.season(st).name})</p>${bar(x.heat, x.cap || c.kw, x.heat > (x.cap || c.kw) ? '#ff5767' : '#7fd3ff')}</div>
+     <div class="card"><h3>Rack density</h3><p>Each rack on this unit can shed up to ${c.dens} kW. ${racks.filter(r => (r.dens || 0) > c.dens).map(r => r.label).join(', ') ? red('Too dense: ' + racks.filter(r => (r.dens || 0) > c.dens).map(r => r.label).join(', ')) : 'All racks fit.'}</p>${racks.map(r => `<div style="font-size:12px">${r.label} ${(r.dens || 0).toFixed(1)} kW ${bar(r.dens, c.dens, (r.dens || 0) > c.dens ? '#ff5767' : '#7fd3ff')}</div>`).join('')}</div>
+     ${c.liquid ? '' : `<div class="card"><h3>Air filter</h3><p>${(x.filter * 100).toFixed(0)}%. Dirty filters cut cooling.</p><button data-filter>Swap filter ${money(60)}</button></div>`}${wear}</div>`;
+}
+function coreHTML(cid) { const c = st.cores.find(c => c.id === cid); const ups = st.racks.flatMap(r => r.tor ? r.tor.up.map((u, k) => u && u.core === cid ? { r, u, k } : null).filter(Boolean) : []);
+  return `<button class="close" data-close>Close</button><h2>${esc(c.name)}</h2><p class="sub">Chassis switch between your racks and the internet. ${ups.length}/${CORE_N} ports used. Racks with uplinks to both A and B stay online when one core goes down.</p>
+  ${c.broken ? '<button class="warn" data-reboot>Reboot (catch the green)</button>' : '<span class="tag ok">Healthy</span>'}
+  <table style="margin-top:10px"><thead><tr><th>Port</th><th>Rack</th><th>Cable</th></tr></thead><tbody>${ups.sort((a, b) => a.u.port - b.u.port).map(({ r, u, k }) => `<tr><td>${u.port + 1}</td><td>${r.label} U${k + 1}</td><td>${esc(HSx.CABLES[u.ctype].name)}</td></tr>`).join('') || '<tr><td colspan="3">Nothing plugged in yet.</td></tr>'}</tbody></table>`; }
+
+let tabletTab = 'customers';
+function tabletHTML(tab) {
+  tab = tab || tabletTab; tabletTab = tab;
+  const nT = (st.tickets || []).filter(t => !t.closed).length, nR = (st.rfps || []).filter(f => f.rep <= st.rep).length;
+  const tabs = [['customers', 'Customers'], ['rfp', 'RFP board' + (nR ? ` <span class="tag ok" style="padding:0 6px">${nR}</span>` : '')], ['pager', 'Pager' + (nT ? ` <span class="tag no" style="padding:0 6px">${nT}</span>` : '')], ['network', 'Network'], ['power', 'Power & cooling'], ['sites', 'Sites & travel'], ['shop', 'Shop' + ((n => n ? ` <span class="tag ok" style="padding:0 6px">${n}</span>` : '')(HSx.licenseList().filter(k => HSx.licenseState(st, k) === 'ready').length))], ['market', 'Used gear'], ['agent', 'Agent Ops'], ['ledger', 'Ledger'], ['crew', 'Crew & trophies']];
+  let body = '';
+  if (tab === 'customers') {
+    const signed = st.customers.map(cu => { const p = slaPct(cu), left = Math.max(0, HSx.SLA_TERM - cu.sla.totT), grace = st.t < cu.sla.start;
+      return `<div class="card"><h3>${esc(cu.name)} <span class="tag">${siteName(cu.site)}</span></h3><p>${money((cu.rate || 0) * 60)}/min${cu.reqs.some(r => r.open) ? ' · <span style="color:#ffb020">' + cu.reqs.filter(r => r.open).length * 25 + '% penalty</span>' : ''}</p>
+      <p><b>SLA ${cu.sla.target}%</b> · ${grace ? 'starts in ' + (cu.sla.start - st.t) + 's (setup time)' : `this term ${p.toFixed(2)}% ${p >= cu.sla.target ? grn('on track') : red('at risk')} · ${Math.ceil(left / 60)} min left`} · renewed ${cu.sla.renewals}x${cu.sla.misses ? ' · ' + red(cu.sla.misses + ' miss') : ''}</p>
+      ${cu.apps.map((a, i) => `<div style="margin:6px 0">${shapeSVG(a.type)} <b>App ${i}</b> ${HSx.APPS[a.type].name} <span style="color:var(--mut);font-size:12px">${a.delivered.toLocaleString()} / ${a.need.toLocaleString()}${a.type === 'S' ? ' TB' : ' IOPS'} · load ${Math.round((a.util || 0) * 100)}%</span>${bar(a.delivered, a.need, a.ok ? HSx.APPS[a.type].color : '#ff5767')}</div>`).join('')}
+      ${cu.reqs.map(rq => rq.done ? '<span class="tag ok">Request done</span> ' : rq.open ? `<span class="tag op">Open: ${reqName(rq, cu)}</span> ` : '').join('')}</div>`; }).join('');
+    const leads = st.leads.map(id => HSx.CUSTOMERS.find(c => c.id === id)).map(c => `<div class="card"><h3>${esc(c.name)}</h3><p>${c.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p><p>SLA ${c.sla}% uptime · needs reputation ${c.rep}${c.reqs.length ? ' · will open ' + c.reqs.length + ' request' + (c.reqs.length > 1 ? 's' : '') : ''}</p><button class="pri" data-sign="${c.id}" ${st.rep < c.rep ? 'disabled' : ''}>Sign at ${siteName(curSite)}</button></div>`).join('');
+    body = `<p class="sub">Contracts run ${HSx.SLA_TERM / HSx.DAY} game days. Beat the uptime target and they renew with +8% pay. Miss it and you pay a 10% service credit; miss twice and they leave. Uptime counts only when every app is at 100%.</p><h3>Signed</h3><div class="grid" style="margin-bottom:14px">${signed || '<p class="sub">None yet.</p>'}</div><p class="sub">New customers come from the <button data-tab="rfp" style="min-height:28px">RFP board</button>: bid against NimbusCore to win them.</p>`; void leads;
+  } else if (tab === 'network') body = networkTab();
+  else if (tab === 'power') body = powerTab();
+  else if (tab === 'sites') {
+    body = `<p class="sub">Every site you open keeps running. Drive the service van between them. A fiber backbone at two sites lets servers at one feed customers at the other.</p><div class="grid">${HSx.SITES.map(si => { const S = st.sites[si.id];
+      const racks = st.racks.filter(r => r.site === si.id), on = racks.filter(r => !HSx.rackStatus(st, r)).length; const cus = st.customers.filter(c => c.site === si.id);
+      const alerts = racks.reduce((a, r) => a + (r.bays.filter(d => d && d.broken).length) + (HSx.rackStatus(st, r) ? 1 : 0), 0) + st.infra.filter(x => x.site === si.id && (x.broken || x.tripped || x.out)).length + st.cores.filter(c => c.site === si.id && c.broken).length + (S.grid.up ? 0 : 1);
+      const goals = HSx.siteGoals(st, si.id);
+      return `<div class="card" style="${si.id === curSite ? 'border-color:var(--cy)' : ''}"><h3>${si.name}${si.id === curSite ? ' <span class="tag ok">You are here</span>' : ''}</h3>
+      ${S.open ? `<p>${on}/${racks.length} racks online · ${cus.length} customers · ${money(cus.reduce((a, c) => a + (c.rate || 0), 0) * 60)}/min · PUE ${(S.pue || 0).toFixed(2)}${alerts ? ` · <span style="color:#ff8a96">${alerts} alert${alerts > 1 ? 's' : ''}</span>` : ''}</p>
+        <p>Fiber backbone: ${S.fiber ? (S.fiber > 1 ? 'A + B' : 'A only') : 'none'} ${S.fiber < 2 ? `<button data-fiber="${si.id}">Light ${S.fiber ? 'B' : 'A'} link ${money(HSx.FIBER_PRICE)}</button>` : ''}</p>
+        ${si.id !== curSite ? `<button class="pri" data-drive="${si.id}">Drive here</button>` : ''}` :
+        `<p>Unlock goals:</p>${goals.map(g => `<div style="font-size:13px;margin:3px 0">${g.ok ? '<span class="tag ok">Done</span>' : '<span class="tag no">Not yet</span>'} ${esc(g.label)}</div>`).join('')}
+        <button class="pri" style="margin-top:8px" data-site="${si.id}" ${goals.every(g => g.ok) ? '' : 'disabled'}>Open site ${money(si.price)}</button>`}</div>`; }).join('')}</div>`;
+  } else if (tab === 'shop') body = shopTab();
+  else if (tab === 'rfp') body = rfpTab();
+  else if (tab === 'pager') body = pagerTab();
+  else if (tab === 'market') body = marketTab();
+  else if (tab === 'crew') body = crewTab();
+  else if (tab === 'agent') {
+    let gpu = 0; st.racks.forEach(r => { if (HSx.rackStatus(st, r)) return; r.bays.forEach(d => { if (d && !d.broken && d.assign === 'agent') gpu += HSx.spec(d).iops; }); });
+    body = `<p class="sub">Route Tensor Nodes to Agent Ops in a rack, then launch AI products. GPUs run near 100% load while a build runs, so watch heat. GPU pool: <b>${gpu.toLocaleString()}</b> IOPS.</p>
+      <div class="grid">${Object.entries(HSx.AGENT_OPS).map(([k, p]) => `<div class="card"><h3>${p.name}</h3><p>${p.secs}s build · ${money(p.pay)}${p.recurring ? ' + $' + p.recurring + '/s after' : ''}${p.viral ? ' · may go viral' : ''} · needs ${p.needG.toLocaleString()} GPU IOPS</p><button class="pri" data-proj="${k}">Start</button></div>`).join('')}</div>
+      <h3>Running</h3>${st.projects.filter(p => !p.done).map(p => `<div class="card" style="margin-bottom:6px"><b>${HSx.AGENT_OPS[p.kind].name}</b> · ${p.left}s left · boost ${(p.boost * 100).toFixed(0)}% <button data-boost="${p.id}">Boost (timing)</button></div>`).join('') || '<p class="sub">Nothing running.</p>'}`;
+  } else {
+    const L = st.ledger;
+    body = `<table><tbody><tr><td>Contracts</td><td>${money(L.contracts)}</td></tr><tr><td>Spot rental</td><td>${money(L.spot)}</td></tr><tr><td>Agent Ops</td><td>${money(L.agent)}</td></tr><tr><td>Bought</td><td>${money(-L.spent)}</td></tr><tr><td>Grid power bill</td><td>${money(-L.power)}</td></tr><tr><td>Internet providers</td><td>${money(-L.isp)}</td></tr><tr><td>SLA service credits</td><td>${money(-L.credits)}</td></tr><tr><td>Salaries</td><td>${money(-L.salary)}</td></tr><tr><td><b>Company value</b></td><td><b>${money(HSx.companyValue(st))}</b></td></tr><tr><td>Average PUE today</td><td>${HSx.avgPue(st).toFixed(2)}</td></tr></tbody></table>
+      <div class="row" style="margin-top:10px"><span>Game speed</span>${[1, 3, 10].map(s => `<button data-speed="${s}" ${(NET.info() || { settings: {} }).settings.speed === s ? 'class="pri"' : ''} ${NET.isHost() ? '' : 'disabled'}>${s}x</button>`).join('')}${NET.isHost() ? '' : '<span class="tag">host only</span>'}</div>
+      <p class="sub" style="margin-top:10px">Grid power is billed by the hour: ${esc(HSx.touName(st))} now (night 0.6x, day 1x, 4 to 9 PM peak 1.6x). Sold gear: ${money(L.sold || 0)}.</p>`;
+  }
+  return `<button class="close" data-close>Close</button><h2>Ops tablet <span class="tag">${siteName(curSite)}</span></h2><div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${k === tab}" data-tab="${k}">${l}</button>`).join('')}</div>${body}`;
+}
+function networkTab() {
+  const S = st.sites[curSite], site = curSite;
+  const isp = [0, 1].map(i => { const L = S.isp[i];
+    if (L) { const P = HSx.PROVIDERS[L.prov]; const ups = P.tiers.filter(t => t > L.gbps);
+      return `<div class="card"><h3>${esc(P.name)} <span class="tag">${P.kind}</span></h3><p>${L.gbps} Gbps · ${money(P.fee[L.gbps] * 60)}/min · ${L.up ? grn('up') : red('DOWN ' + L.left + 's')}</p>
+        ${ups.map(t => { const ck = HSx.linkCheck(st, site, L.prov, t); return `<button data-lup="${i}:${t}" ${ck.ok ? '' : 'disabled'} title="${esc(ck.why.join(', '))}">Upgrade to ${t}G ${money(P.setup[t])}</button>${ck.ok ? '' : `<div style="font-size:11px;color:#ff8a96">${esc(ck.why.join(' · '))}</div>`}`; }).join(' ')} <button data-ldrop="${i}">Cancel</button></div>`; }
+    return `<div class="card"><h3>Link ${i + 1}: empty</h3><p>Add a second provider for redundancy. Both links carry traffic.</p><label class="tag" for="isp${i}">Provider</label> <select id="isp${i}" style="max-width:100%">${Object.entries(HSx.PROVIDERS).flatMap(([k, P]) => P.tiers.map(t => { const ck = HSx.linkCheck(st, site, k, t); return `<option value="${k}:${t}" ${ck.ok ? '' : 'disabled'}>${P.name} ${t}G · ${money(P.setup[t])} + ${money(P.fee[t] * 60)}/min${ck.ok ? '' : ' (' + ck.why.join(', ') + ')'}</option>`; })).join('')}</select><button class="pri" data-ladd="${i}" style="margin-top:6px">Order link</button></div>`; }).join('');
+  const gear = ['agg1', 'spine1', 'spine2'].map(g => { const c = HSx.cat(g); return `<div class="card"><h3>${esc(c.name)}</h3><p>${g === 'agg1' ? 'Needed for more than 4 racks and for 10G/40G internet.' : g === 'spine1' ? 'Needed for more than 12 racks and for 100G internet.' : 'Needed for 400G internet.'}</p>${S.gear[g] ? '<span class="tag ok">Installed</span>' : `<button class="pri" data-gear="${g}" ${HSx.unlocked(st, g) ? '' : 'disabled'}>Buy ${money(c.price)}${HSx.unlocked(st, g) ? '' : st.level >= c.lvl ? ' · 🔒 unlock in Shop' : ' · L' + c.lvl}</button>`}</div>`; }).join('');
+  const fws = st.fws.filter(f => f.site === site);
+  const fwCard = `<div class="card"><h3>Firewalls ${fws.length > 1 ? '<span class="tag ok">HA pair</span>' : fws.length ? '<span class="tag op">no standby</span>' : ''}</h3><p>${fws.map(f => `${esc(HSx.cat(f.model).name)} ${f.broken ? red('failed') + ` <button class="warn" data-repair="${f.id}">Repair</button>` : grn('ok')}`).join('<br>') || 'None. Public apps and SSH requests need one at this site.'}</p>
+    <p>Public traffic ${(S.pub || 0).toFixed(2)} of ${HSx.fwGbps(st, site)} Gbps through the active firewall.</p>${fws.length < 2 ? ['fw1', 'fw2', 'fw3'].map(m => `<button data-fw="${m}" ${HSx.unlocked(st, m) ? '' : 'disabled'}>${fws.length ? 'Add standby' : 'Buy'} ${esc(HSx.cat(m).name.split(' ')[0])} ${HSx.cat(m).gbps}G ${money(HSx.cat(m).price)}${HSx.unlocked(st, m) ? '' : st.level >= HSx.cat(m).lvl ? ' · 🔒 unlock in Shop' : ' · L' + HSx.cat(m).lvl}</button>`).join(' ') : ''}</div>`;
+  const attacks = st.attacks.filter(a => a.open && a.site === site);
+  const rules = st.rules.filter(r => r.site === site);
+  const ruleTable = `<table><thead><tr><th>#</th><th>Action</th><th>Proto</th><th>Port</th><th>Source</th><th>Destination</th><th></th></tr></thead><tbody>${rules.map((r, i) => `<tr><td>${i + 1}</td><td>${r.action === 'allow' ? '<span class="tag ok">ALLOW</span>' : '<span class="tag no">DENY</span>'}</td><td>${r.proto.toUpperCase()}</td><td>${r.port}</td><td>${esc(r.src)}</td><td>${esc(r.dstName || r.dst)}</td><td><button data-unrule="${r.id}" style="min-height:28px">Remove</button></td></tr>`).join('') || '<tr><td colspan="7">No rules. Everything inbound is blocked by default.</td></tr>'}</tbody></table>`;
+  const dstOpts = st.customers.filter(c => c.site === site).flatMap(cu => cu.apps.map((a, i) => `<option value="${cu.id}:${i}">${esc(cu.name)} app ${i}</option>`)).join('');
+  const proForm = pro() && fws.length ? `<div class="row" style="margin-top:8px"><select id="r-act" aria-label="Action"><option>allow</option><option>deny</option></select><select id="r-proto" aria-label="Protocol"><option>tcp</option><option>udp</option><option>any</option></select>
+    <input id="r-port" aria-label="Port" placeholder="port or any" style="width:90px;height:38px;background:#16233a;color:#eaf4ff;border:1px solid #33506f;border-radius:8px;padding:0 8px"><input id="r-src" aria-label="Source" placeholder="any or 203.0.113.10/32" style="width:170px;height:38px;background:#16233a;color:#eaf4ff;border:1px solid #33506f;border-radius:8px;padding:0 8px">
+    <select id="r-dst" aria-label="Destination"><option value="any">any</option>${dstOpts}</select><button class="pri" data-addrule>Add rule</button></div>` : '';
+  const rows = []; st.customers.filter(cu => cu.site === curSite || HSx.reach(st, curSite, cu.site)).forEach(cu => cu.apps.forEach((a, i) => {
+    const rqs = cu.reqs.filter(r => r.app === i && (r.open || r.done));
+    rows.push(`<tr><td>${shapeSVG(a.type)} ${esc(cu.name)} · app ${i}</td><td>${pro() && !a.subnet ? `<label class="tag" for="pv-${cu.id}-${i}">VLAN</label> <input id="pv-${cu.id}-${i}" inputmode="numeric" placeholder="e.g. ${1000 + cu.n * 10 + i}" style="width:90px;height:34px;font:600 14px Inter;background:#16233a;color:#eaf4ff;border:1px solid #33506f;border-radius:8px;padding:0 8px"><br><label class="tag" for="pn-${cu.id}-${i}">Subnet</label> <input id="pn-${cu.id}-${i}" placeholder="10.${cu.n}.${(i + 1) * 10}.0/24" style="width:150px;height:34px;margin-top:4px;font:600 14px Inter;background:#16233a;color:#eaf4ff;border:1px solid #33506f;border-radius:8px;padding:0 8px">` : `VLAN ${a.srcVlan || 1000 + cu.n * 10 + i}<br><span style="color:var(--mut)">${a.srcNet || `10.${cu.n}.${(i + 1) * 10}.0/24`}</span>`}</td><td>VLAN ${a.vlan}<br><span style="color:var(--mut)">${a.net}</span></td>
+    <td>${a.subnet ? '<span class="tag ok">Route OK</span>' : `<button data-subnet="${cu.id}:${i}">Create subnet + route</button>`}</td>
+    <td>${rqs.map(rq => { const m = HSx.reqMet(st, cu, rq);
+      if (rq.kind === 'internet') return a.ruleOk ? '<span class="tag ok">TCP 443 allowed</span>' : (pro() ? '<span class="tag op">Add: ALLOW TCP 443 from any</span>' : `<button data-rule="${cu.id}:${i}" ${st.fws.some(f => f.site === cu.site) ? '' : 'disabled'}>Allow TCP 443</button>`);
+      if (rq.kind === 'ssh') return a.sshOk ? '<span class="tag ok">SSH from office allowed</span>' : (pro() ? `<span class="tag op">Add: ALLOW TCP 22 from ${cu.office}</span>` : `<button data-ssh="${cu.id}:${i}" ${st.fws.some(f => f.site === cu.site) ? '' : 'disabled'}>Allow SSH from ${cu.office}</button>`);
+      if (rq.kind === 'subnet') return `<span class="tag ${m.ok ? 'ok' : 'op'}">dedicated ${m.iops.toLocaleString()} / ${rq.need.toLocaleString()}</span> <button data-ded="${cu.id}:${i}" ${a.subnet ? '' : 'disabled'}>Move servers to dedicated</button>`;
+      return `<span class="tag ${m.ok ? 'ok' : 'op'}">${a.delivered} / ${a.need} TB full performance</span>`; }).join(' ')}</td></tr>`); }));
+  return `<p class="sub"><span class="tag ${pro() ? 'op' : 'ok'}">${pro() ? 'Pro networking: type VLANs, subnets and firewall rules; buy optics yourself' : 'Simple networking: routes, IPs and optics are automatic'}</span> Internet at ${siteName(site)}: <b>${(S.traffic || 0).toFixed(2)} of ${S.cap} Gbps</b> ${S.netF < 1 ? red('FULL: every customer here is slowed') : ''}</p>
+    ${bar(S.traffic, S.cap || 1, S.netF < 1 ? '#ff5767' : 'var(--cy)')}
+    <h3 style="margin-top:12px">Internet providers (up to 2)</h3><div class="grid">${isp}</div>
+    <h3 style="margin-top:12px">Switch tiers</h3><p class="sub">Each rack has a ToR switch. Aggregation and spine switches connect the racks at this site to the cores and the providers.</p><div class="grid">${gear}</div>
+    <h3 style="margin-top:12px">Security</h3>${(st.ddos || []).filter(a => a.open && a.site === site).map(a => `<div class="card" style="border-color:#ff5767;margin-bottom:8px"><b>DDoS: ${a.gbps} Gbps of junk traffic</b> is filling the uplink (${HSx.ddosGbps(st, site).toFixed(1)} Gbps gets past your firewalls) · stops by itself in about ${Math.ceil(a.left / 60)} min <button class="warn" data-scrub="${site}">Turn on scrubbing ${money(HSx.SCRUB_PRICE)}</button></div>`).join('')}${attacks.map(a => `<div class="card" style="border-color:#ff5767;margin-bottom:8px"><b>Port scan from ${esc(a.src)} (${a.proto.toUpperCase()})</b> · public customers here -25% until blocked ${pro() ? `<span class="tag op">Add: DENY ${a.proto.toUpperCase()} any from ${esc(a.src)}</span>` : `<button class="warn" data-block="${a.id}">Block ${esc(a.src)}</button>`}</div>`).join('')}
+    <div class="grid">${fwCard}</div><div class="card" style="margin-top:10px"><h3>Firewall rules · ${siteName(site)}</h3>${ruleTable}${proForm}</div>
+    <h3 style="margin-top:12px">Routes and requests</h3><div style="overflow-x:auto"><table><thead><tr><th>App</th><th>Your source</th><th>Wall target</th><th>Route</th><th>Requests</th></tr></thead><tbody>${rows.join('') || '<tr><td colspan="5">Sign a customer first.</td></tr>'}</tbody></table></div>`;
+}
+function powerTab() {
+  const S = st.sites[curSite], se = HSx.season(st), site = curSite;
+  const ups = st.infra.filter(x => x.site === site && x.kind === 'ups'), gens = st.infra.filter(x => x.site === site && x.kind === 'gen'), cools = st.infra.filter(x => x.site === site && x.kind === 'cool');
+  const upsKw = ups.reduce((a, u) => a + HSx.cat(u.model).kw, 0), genKw = gens.filter(g => !g.broken).reduce((a, g) => a + HSx.cat(g.model).kw, 0);
+  const zones = HSx.ZONES.filter(z => z.site === site && st.zones[z.id]);
+  const wrong = st.racks.filter(r => r.site === site && HSx.rackWrong(r)), leaky = st.racks.filter(r => r.site === site && !r.blanks && r.bays.some(Boolean) && r.bays.some(d => !d)), dense = st.racks.filter(r => r.site === site && r.hotSpot);
+  return `<div class="grid">
+   <div class="card"><h3>Utility grid · ${esc(HSx.touName(st))}</h3><p>${S.grid.up ? grn('On') : red(`OUTAGE · back in about ${S.grid.left}s`)} · ${money((S.bill || 0) * 60)}/min · buying ${(S.gridKw || 0).toFixed(1)} kW at ${(HSx.touMul(st)).toFixed(1)}x the ${money(HSx.POWER_RATE * 60)}/kW-min base rate</p></div>
+   <div class="card"><h3>Own power</h3><p>${st.infra.some(x => x.site === site && (x.kind === 'solar' || x.kind === 'battery')) ? `Solar ${(S.solar || 0).toFixed(1)} kW now${(S.batt || 0) < 0 ? ' · battery giving ' + (-(S.batt)).toFixed(1) + ' kW' : (S.batt || 0) > 0 ? ' · battery charging ' + S.batt.toFixed(1) + ' kW' : ''} · ${st.infra.filter(x => x.site === site && x.kind === 'battery').map(b => b.id + ' ' + Math.round(b.charge * 100) + '%').join(', ') || 'no battery'}` : 'No solar or battery yet. Buy them in the Shop (solar from level 4, batteries from level 6).'}</p></div>
+   <div class="card"><h3>PUE ${(S.pue || 0).toFixed(2)}</h3><p>IT ${(S.it || 0).toFixed(1)} kW · cooling ${(S.cool || 0).toFixed(1)} kW · total ${(S.fac || 0).toFixed(1)} kW. 1.00 is perfect. Liquid and immersion cooling, containment and winter free cooling bring it down.</p></div>
+   <div class="card"><h3>${se.name} · ${se.out}°C outside</h3><p>Traffic now ${Math.round(HSx.traffic(st) * 100)}% of peak (${String(Math.floor(HSx.hourOf(st))).padStart(2, '0')}:00). ${se.free ? 'Free cooling: cooling power -45%.' : se.name === 'Summer' ? 'Cooling works harder and holds 10% less.' : ''}</p></div>
+   <div class="card"><h3>Backup coverage</h3><p>Load ${(S.load || 0).toFixed(1)} kW · UPS ${upsKw} kW · generators ${genKw} kW ${genKw < (S.load || 0) ? red('· not enough to ride a grid outage') : grn('· covers the load')}</p>${gens.some(g => !HSx.cat(g.model).prime) ? '<button data-gentestall>Test-start the generators</button>' : ''}</div>
+  </div>
+  <h3 style="margin-top:12px">UPS units</h3><div class="grid">${ups.map(u => { const c = HSx.cat(u.model); return `<div class="card"><h3>${u.id} · ${c.kw} kW</h3><p>${(u.load || 0).toFixed(1)} kW · battery ${(u.charge * 100).toFixed(0)}% · health ${(u.health * 100).toFixed(0)}% ${u.broken ? red('failed') : u.tripped ? amb('tripped') : u.out ? red('empty') : ''}</p>${bar(u.load, c.kw, u.load > c.kw * .85 ? '#ff5767' : 'var(--cy)')}</div>`; }).join('') || '<p class="sub">No UPS yet. Racks plug into a UPS, not straight into the grid.</p>'}</div>
+  <h3 style="margin-top:12px">Generators</h3><div class="grid">${gens.map(g => { const c = HSx.cat(g.model); return `<div class="card"><h3>${g.id} · ${esc(c.name)}</h3><p>${g.broken ? red('broken') : g.state === 'run' ? grn('running ' + (g.load || 0).toFixed(1) + ' kW') : g.state === 'starting' ? amb('starting') : 'standby'} · fuel ${c.fuelUse ? (g.fuel * 100).toFixed(0) + '%' : 'n/a'}</p></div>`; }).join('') || '<p class="sub">No generator. A grid outage will drain your UPS batteries and then drop the racks.</p>'}</div>
+  <h3 style="margin-top:12px">Cooling</h3><div class="grid">${cools.map(x => { const c = HSx.cat(x.model); return `<div class="card"><h3>${x.id} · ${esc(c.cls)}</h3><p>${(x.heat || 0).toFixed(1)} / ${(x.cap || 0).toFixed(1)} kW · ${c.dens} kW per rack max</p>${bar(x.heat, x.cap || 1, x.heat > x.cap ? '#ff5767' : '#7fd3ff')}</div>`; }).join('')}</div>
+  <h3 style="margin-top:12px">Airflow</h3><p class="sub">Rack fronts should face the cold aisle (perforated tiles). ${wrong.length ? red(`${wrong.map(r => r.label).join(', ')} ${wrong.length > 1 ? 'face' : 'faces'} the hot aisle.`) : ''} ${leaky.length ? amb(`${leaky.map(r => r.label).join(', ')} ${leaky.length > 1 ? 'have' : 'has'} open bays without blanking panels.`) : ''} ${dense.length ? red(`${dense.map(r => r.label).join(', ')} ${dense.length > 1 ? 'are' : 'is'} too dense for their cooling; move them to in-row or liquid.`) : ''}</p>
+  <div class="grid">${zones.map(z => `<div class="card"><h3>${z.name}</h3><p>Cold-aisle containment: glass roof and end doors stop hot and cold air mixing (-23% heat).</p>${st.contain[z.id] ? '<span class="tag ok">Contained</span>' : `<button class="pri" data-contain="${z.id}" ${st.level >= HSx.CONTAIN_LVL ? '' : 'disabled'}>Install ${money(HSx.CONTAIN_PRICE)}${st.level >= HSx.CONTAIN_LVL ? '' : ' · L' + HSx.CONTAIN_LVL}</button>`}</div>`).join('')}</div>`;
+}
+// license helpers: anything above level 1 is bought once with money + XP before it can be ordered
+const licName = k => { const [kind, sl, t] = k.split(':'); return kind === 'part' ? HSx.PARTS[sl][+t].n + (sl === 'disk' ? ' / ' + HSx.PARTS[sl][+t].s : '') : HSx.cat(k).name; };
+const licKind = k => k.startsWith('part:') ? 'Server part' : ({ rack: 'Rack', switch: 'Switch', server: 'Server', ups: 'UPS', gen: 'Generator', cool: 'Cooling', netgear: 'Site network', firewall: 'Firewall' }[HSx.cat(k).kind] || 'Gear');
+function unlockBtn(k) {
+  const lc = HSx.licenseCost(k), stt = HSx.licenseState(st, k);
+  if (stt === 'owned') return '<span class="tag ok">Unlocked</span>';
+  if (stt === 'level') return `<span class="tag">Reach level ${lc.lvl}</span>`;
+  return `<button class="${stt === 'ready' ? 'pri' : ''}" data-license="${k}" ${stt === 'ready' ? '' : 'disabled'} title="${stt === 'xp' ? 'Not enough XP to spend' : stt === 'money' ? 'Not enough money' : ''}">Unlock ${money(lc.money)} + ${lc.xp.toLocaleString()} XP</button>`;
+}
+function shopTab() {
+  const item = (m, act, extra) => { const c = HSx.cat(m); const ok = HSx.unlocked(st, m); return `<div class="card${ok ? '' : ' lockcard'}"><h3>${ok ? '' : '🔒 '}${esc(c.name)}</h3><p>${extra}</p>${ok ? `<button class="pri" data-${act}="${m}" ${st.money >= c.price ? '' : 'disabled'}>Buy ${money(c.price)}</button>` : unlockBtn(m)}</div>`; };
+  const ready = HSx.licenseList().filter(k => HSx.licenseState(st, k) !== 'owned' && HSx.licenseCost(k).lvl <= st.level + 2).sort((a, b) => HSx.licenseCost(a).lvl - HSx.licenseCost(b).lvl);
+  const unlocks = `<h3>Unlocks <span class="tag ok">${Math.floor(st.sp || 0).toLocaleString()} XP to spend</span></h3><p class="sub">New gear has to be unlocked before it shows up in the Shop. Reach its level, then pay the license in money and XP. Spending XP never lowers your level: you earn XP to spend from contracts, renewals, requests and blocked attacks.</p>
+      <div class="grid">${ready.length ? ready.map(k => `<div class="card lockcard"><h3>🔒 ${esc(licName(k))}</h3><p>${licKind(k)} · level ${HSx.licenseCost(k).lvl}</p>${unlockBtn(k)}</div>`).join('') : '<p class="sub">Everything up to your level is unlocked.</p>'}</div>`;
+  const models = ['web1', 'db1', 'gpu1', 'sto1', 'web2', 'gpu2'].filter(m => HSx.unlocked(st, m));
+  let iops = 0, tb = 0, w = cfg.tor ? HSx.cat(cfg.tor === true ? 'tor1' : cfg.tor).watts : 0; cfg.bays.forEach(b => { if (b) { const c = HSx.cat(b.m); iops += c.iops; tb += c.tb || 0; w += c.watts; } });
+  const kits = st.kits.filter(k => k.site === curSite);
+  return `${unlocks}<h3>Rack configurator</h3><div class="card" style="margin-bottom:14px"><p>Spec a whole rack, order it as one kit, and it's delivered to this site's loading dock. Kits arrive with blanking panels and every server pre-patched into the ToR. Prebuilt servers have dual PSUs. Build-it-yourself parts save 25%, have one PSU, and take ${HSx.BUILD_SECS}s each to assemble.</p>
+      <div class="row" style="margin-bottom:8px"><label for="cfgm">Rack</label><select id="cfgm" data-cfg="model">${['rack1', 'rack2'].filter(m => HSx.unlocked(st, m)).map(m => `<option value="${m}" ${cfg.model === m ? 'selected' : ''}>${esc(HSx.cat(m).name)} ${money(HSx.cat(m).price)}</option>`).join('')}</select>
+      <label for="cfgt">ToR</label><select id="cfgt" data-cfg="tor"><option value="">None</option>${['tor1', 'tor2'].filter(m => HSx.unlocked(st, m)).map(m => `<option value="${m}" ${(cfg.tor === true ? 'tor1' : cfg.tor) === m ? 'selected' : ''}>${esc(HSx.cat(m).name)} ${money(HSx.cat(m).price)}</option>`).join('')}</select>
+      <span style="flex:1"></span>${models.slice(0, 3).map(m => `<button data-cfgfill="${m}:pre">Fill: ${esc(HSx.cat(m).name.split(' ').slice(0, 2).join(' '))}</button>`).join('')}<button data-cfgfill="web1:self">Fill: Web, build it</button></div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr))">${cfg.bays.map((b, i) => `<div><label class="tag" for="cfg${i}">Bay ${i + 1}</label><br><select id="cfg${i}" data-cfg="${i}" style="width:100%;margin-top:4px"><option value="-">Empty</option>${models.map(m => `<option value="${m}:pre" ${b && b.m === m && !b.self ? 'selected' : ''}>${esc(HSx.cat(m).name)} · prebuilt ${money(HSx.cat(m).price)}</option><option value="${m}:self" ${b && b.m === m && b.self ? 'selected' : ''}>${esc(HSx.cat(m).name)} · build ${money(HSx.selfPrice(m))}</option>`).join('')}</select></div>`).join('')}</div>
+      <div class="row" style="margin-top:10px"><span class="tag">${iops.toLocaleString()} IOPS${tb ? ' · ' + tb + ' TB' : ''}</span><span class="tag">up to ${(w / 1000).toFixed(2)} kW power and heat</span><span class="tag">delivery $150 · 20 s</span><span style="flex:1"></span><b style="font-size:18px">${money(HSx.kitPrice(cfg))}</b><button class="pri" data-order>Order rack kit</button></div>
+      ${kits.length ? `<p style="margin-top:8px">${kits.map(k => st.t >= k.readyAt ? '<span class="tag ok">Kit at the dock: press E on a free slot</span>' : `<span class="tag op">Kit arriving in ${k.readyAt - st.t}s</span>`).join(' ')}</p>` : ''}</div>
+      <h3>Power</h3><div class="grid">${['ups1', 'ups2'].map(m => item(m, 'infra', `${HSx.cat(m).kw} kW, ${HSx.cat(m).batt / 60} min battery. Racks plug their A and B PDUs into UPS units.`)).join('')}${['gen1', 'gen2', 'gen3'].map(m => item(m, 'infra', HSx.cat(m).prime ? '400 kW prime power, no fuel, cuts the grid bill' : `${HSx.cat(m).kw} kW backup, starts in ${HSx.cat(m).start}s when the grid drops`)).join('')}</div>
+      <h3>Own power</h3><div class="grid">${item('solar1', 'infra', `Rooftop array, up to ${HSx.cat('solar1').kw} kW at noon on a clear day. Clouds and night cut it. Lowers the grid bill.`)}${item('batt1', 'infra', `${HSx.cat('batt1').kwh} kWh battery bank. Charges on cheap night power and runs the site through the 4 to 9 PM peak rate (${HSx.cat('batt1').kw} kW).`)}</div>
+      <h3>Cooling</h3><div class="grid">${['air1', 'air2', 'row1', 'liq1', 'imm1'].map(m => item(m, 'infra', `${esc(HSx.cat(m).cls)} · ${HSx.cat(m).kw} kW total · up to ${HSx.cat(m).dens} kW per rack · ${Math.round(HSx.cat(m).pue * 100)}% cooling overhead`)).join('')}</div>
+      <h3>Optics stock ${pro() ? '' : '<span class="tag">Simple networking buys these for you</span>'}</h3><div class="grid">${Object.entries(HSx.OPTICS).map(([k, o]) => `<div class="card"><h3>${o.name}</h3><p>In stock: ${st.optics[k]}</p><button data-optic="${k}" ${pro() ? '' : 'disabled'}>Buy 2 for ${money(o.price * 2)}</button></div>`).join('')}</div>
+      <h3>Floor space at ${siteName(curSite)}</h3><p class="sub">Unlock a row, then extend it ${HSx.FLOOR_STEP} rack slots at a time. Racks you already have stay where they are. You can also press ${K('E')} on the taped-off floor at the end of a row.</p><div class="grid">${HSx.ZONES.filter(z => z.site === curSite).map(z => { const have = HSx.zoneSlots(st, z.id), left = HSx.floorLeft(st, z.id), p = HSx.floorPrice(st, z.id); return `<div class="card"><h3>${z.name}</h3><p>${st.zones[z.id] ? `${have} of ${z.max} rack slots · ${st.racks.filter(r => r.zone === z.id).length} racks placed` : `${z.slots} rack slots to start (grows to ${z.max}) · level ${z.lvl}`}</p><div class="bar"><i style="width:${(st.zones[z.id] ? have : 0) / z.max * 100}%"></i></div>${!st.zones[z.id] ? `<button class="pri" data-zone="${z.id}" ${st.level >= z.lvl && st.money >= z.price ? '' : 'disabled'}>Unlock ${money(z.price)}</button>` : left >= HSx.FLOOR_STEP ? `<button class="pri" data-floor="${z.id}" ${st.money >= p ? '' : 'disabled'}>+${HSx.FLOOR_STEP} slots ${money(p)}</button>` : '<span class="tag ok">Full row</span>'}</div>`; }).join('')}</div>
+      <h3>Staff</h3><div class="grid"><div class="card"><h3>Technician</h3><p>Fixes one broken device every 20 s · $3/s salary · hired: ${st.staff.techs}</p><button data-hire>Hire</button></div></div>`;
+}
+function reqName(rq, cu) { const a = cu.apps[rq.app]; return rq.kind === 'internet' ? `App ${rq.app} Internet TCP 443` : rq.kind === 'ssh' ? `App ${rq.app} SSH from office ${cu.office}` : rq.kind === 'subnet' ? `App ${rq.app} dedicated subnet ${rq.need.toLocaleString()} IOPS` : `App ${rq.app} ${a.need} TB storage`; }
+function openRack(id) { openPanel('rack', id, rackHTML(id)); }
+function openInfra(id) { openPanel('infra', id, infraHTML(id)); }
+function openCore(id) { openPanel('core', id, coreHTML(id)); }
+function openTablet(tab) { if (!playing) return; openPanel('tablet', tab || tabletTab, tabletHTML(tab || tabletTab)); }
+function bindPanel() {
+  const Pb = $('panelBody'); const on = (sel, fn) => Pb.querySelectorAll(sel).forEach(b => b.addEventListener('click', e => { e.preventDefault(); fn(b); }));
+  on('[data-close]', closePanel);
+  on('[data-tab]', b => { panelArg = b.dataset.tab; refreshPanel(); $('panelBody').scrollTop = 0; });
+  Pb.querySelectorAll('[data-bayd]').forEach(d => d.addEventListener('toggle', () => { if (d.open) { openBays.add(d.dataset.bayd); closedBays.delete(d.dataset.bayd); } else { openBays.delete(d.dataset.bayd); closedBays.add(d.dataset.bayd); } }));
+  Pb.querySelectorAll('summary select, summary button').forEach(el => el.addEventListener('click', e => e.stopPropagation()));
+  const bayBuy = (i, self) => act(() => { const m = $('bm' + i).value; const d = HSx.installServer(st, panelArg, m, i, self); if (d) { HSx.autoAssignRack(st, panelArg); openBays.add(d.id); toast(self ? `Building ${HSx.cat(m).name} from parts for ${money(HSx.selfPrice(m))} (${HSx.BUILD_SECS}s). Patch its NIC into the ToR.` : `Installed prebuilt ${HSx.cat(m).name}. Patch its NIC into the ToR switch.`, 'good'); } else toast('Not enough money', 'bad'); })();
+  on('[data-buy]', b => bayBuy(+b.dataset.buy, false)); on('[data-self]', b => bayBuy(+b.dataset.self, true));
+  Pb.querySelectorAll('[id^=bm]').forEach(sel => { const i = sel.id.slice(2); const upd = () => { const m = sel.value; const bp = Pb.querySelector(`[data-buy="${i}"]`), bs = Pb.querySelector(`[data-self="${i}"]`); if (bp) bp.textContent = 'Prebuilt ' + money(HSx.cat(m).price); if (bs) bs.textContent = 'Build it ' + money(HSx.selfPrice(m)) + ' · ' + HSx.BUILD_SECS + 's'; }; sel.onchange = upd; upd(); });
+  Pb.querySelectorAll('[data-cfg]').forEach(sel => sel.addEventListener('change', () => { const k = sel.dataset.cfg; if (k === 'model') cfg.model = sel.value; else if (k === 'tor') cfg.tor = sel.value || null; else { const i = +k; cfg.bays[i] = sel.value === '-' ? null : { m: sel.value.split(':')[0], self: sel.value.endsWith(':self') }; } refreshPanel(); }));
+  on('[data-cfgfill]', b => { const m = b.dataset.cfgfill.split(':'); cfg.bays = cfg.bays.map(() => ({ m: m[0], self: m[1] === 'self' })); refreshPanel(); });
+  on('[data-order]', () => { const price = HSx.kitPrice(cfg); approve(price, 'a rack kit', act(() => HSx.orderKit(st, cfg, curSite) || toast('Not enough money', 'bad'))); });
+  on('[data-tor]', b => act(() => HSx.installSwitch(st, panelArg, b.dataset.tor) || toast('Not enough money', 'bad'))());
+  on('[data-auto]', () => act(() => toast(HSx.autoAssignRack(st, panelArg) + ' servers routed', 'good'))());
+  on('[data-patchall]', () => act(() => toast(HSx.patchAll(st, panelArg) + ' servers patched', 'good'))());
+  on('[data-patch]', b => { const [id, ct] = b.dataset.patch.split(':'); cableMode = { type: 'patch', rack: panelArg, dev: id, ctype: ct }; closePanel(); showMode(); });
+  on('[data-autopatch]', b => act(() => HSx.patchServer(st, b.dataset.autopatch, null, 'cat6') || toast('No free port or not enough money', 'bad'))());
+  on('[data-unpatch]', b => act(() => HSx.unpatchServer(st, b.dataset.unpatch))());
+  on('[data-part]', b => { const [id, sl] = b.dataset.part.split(':'); act(() => HSx.upgradePart(st, id, sl) || toast('Not enough money', 'bad'))(); });
+  on('[data-psu]', b => act(() => HSx.addPsu(st, b.dataset.psu) || toast('Not enough money', 'bad'))());
+  on('[data-unvm]', b => { const [id, k] = b.dataset.unvm.split(':'); act(() => HSx.removeVM(st, id, +k))(); });
+  Pb.querySelectorAll('[data-vm]').forEach(s => s.addEventListener('change', () => { if (!s.value) return; const [c, a] = s.value.split(':'); act(() => HSx.addVM(st, s.dataset.vm, { cust: c, app: +a }) || toast('Could not add that VM', 'warn'))(); }));
+  on('[data-uplink]', b => { const k = +b.dataset.uplink; cableMode = { rack: panelArg, type: 'net', ctype: $('ct' + k).value, up: k }; closePanel(); showMode(); });
+  on('[data-turn]', () => act(() => HSx.turnRack(st, panelArg))());
+  on('[data-blanks]', () => act(() => HSx.fitBlanks(st, panelArg))());
+  on('[data-repair]', b => act(() => { if (!HSx.repair(st, b.dataset.repair)) toast('Not enough money', 'bad'); })());
+  on('[data-replace]', b => act(() => HSx.replace(st, b.dataset.replace))());
+  on('[data-run]', b => { cableMode = { rack: panelArg, type: b.dataset.run }; closePanel(); showMode(); });
+  on('[data-unplug]', b => act(() => { const [t, to] = b.dataset.unplug.split(':'); HSx.unplug(st, panelArg, t, t === 'net' ? +to : to); })());
+  on('[data-refuel]', () => act(() => HSx.refuel(st, panelArg))());
+  on('[data-gentest]', () => act(() => HSx.testGenerators(st, HSx.infra(st, panelArg).site) && toast('Generator test start: watch it come up', 'good'))());
+  on('[data-gentestall]', () => act(() => HSx.testGenerators(st, curSite) && toast('Generator test start: watch them come up', 'good'))());
+  on('[data-batt]', () => act(() => HSx.swapBattery(st, panelArg) || toast('Not enough money', 'bad'))());
+  on('[data-filter]', () => act(() => HSx.swapFilter(st, panelArg))());
+  on('[data-reset]', () => act(() => HSx.resetBreaker(st, panelArg))());
+  on('[data-reboot]', () => { const id = panelArg; closePanel(); mini('Reboot ' + id, ok => { if (ok) { const c = st.cores.find(c => c.id === id); c.broken = false; c.age = 0; toast(id + ' back online', 'good'); } else toast('Missed it. Try the reboot again.', 'warn'); }); });
+  on('[data-sign]', b => act(() => { HSx.signCustomer(st, b.dataset.sign, curSite); })());
+  on('[data-site]', b => { const id = b.dataset.site; const si = HSx.SITES.find(x => x.id === id); approve(si.price, si.name, act(() => HSx.openSite(st, id) || toast('Finish the goals first', 'warn'))); });
+  on('[data-fiber]', b => act(() => HSx.buyFiber(st, b.dataset.fiber) || toast('Not enough money', 'bad'))());
+  on('[data-drive]', b => { closePanel(); drive(b.dataset.drive); });
+  on('[data-subnet]', b => act(() => { const [c, i] = b.dataset.subnet.split(':'); const cu = st.customers.find(x => x.id === c); const a = cu.apps[+i];
+    if (pro()) { const v = +$('pv-' + b.dataset.subnet.replace(':', '-')).value, net = $('pn-' + b.dataset.subnet.replace(':', '-')).value.trim();
+      const used = []; st.customers.forEach(x => x.apps.forEach(y => { if (y.srcVlan) used.push(y.srcVlan, y.srcNet); y.vlan && used.push(y.vlan); }));
+      if (!(v >= 1 && v <= 4094) || used.includes(v)) { toast('Pick a free VLAN between 1 and 4094 (not a wall VLAN)', 'bad'); return; }
+      if (!/^10\.\d{1,3}\.\d{1,3}\.0\/24$/.test(net) || used.includes(net)) { toast('Use an unused 10.x.y.0/24 subnet', 'bad'); return; }
+      a.srcVlan = v; a.srcNet = net; }
+    HSx.createSubnet(st, c, +i); })());
+  on('[data-rule]', b => act(() => { const [c, i] = b.dataset.rule.split(':'); HSx.addRule443(st, c, +i) || toast('Buy a firewall at this site first', 'warn'); })());
+  on('[data-ssh]', b => act(() => { const [c, i] = b.dataset.ssh.split(':'); HSx.addRuleSsh(st, c, +i) || toast('Buy a firewall at this site first', 'warn'); })());
+  on('[data-block]', b => act(() => HSx.blockAttack(st, b.dataset.block))());
+  on('[data-unrule]', b => act(() => HSx.removeRule(st, b.dataset.unrule))());
+  on('[data-addrule]', () => act(() => { const port = $('r-port').value.trim().toLowerCase() || 'any', src = $('r-src').value.trim() || 'any';
+    if (port !== 'any' && !(+port >= 1 && +port <= 65535)) { toast('Port must be 1-65535 or any', 'bad'); return; }
+    if (src !== 'any' && !/^\d{1,3}(\.\d{1,3}){3}\/(8|16|24|32)$/.test(src)) { toast('Source must be any or an IP range like 198.51.100.0/24', 'bad'); return; }
+    const dst = $('r-dst').value; const cu = dst !== 'any' && st.customers.find(c => c.id === dst.split(':')[0]);
+    HSx.addRule(st, { site: curSite, action: $('r-act').value, proto: $('r-proto').value, port: port === 'any' ? 'any' : +port, src, dst, dstName: cu ? cu.name + ' app ' + dst.split(':')[1] : 'any' }); })());
+  on('[data-ded]', b => act(() => { const [cid, i] = b.dataset.ded.split(':'); HSx.dedicate(st, cid, +i); const cu = st.customers.find(c => c.id === cid); const rq = cu && cu.reqs.find(r => r.app === +i && r.kind === 'subnet');
+    if (rq && rq.need > HSx.dedicatedFor(st, cu, +i)) toast('Not enough servers on this app yet', 'warn'); })());
+  on('[data-fw]', b => { const m = b.dataset.fw; approve(HSx.cat(m).price, HSx.cat(m).name, act(() => HSx.buyFirewall(st, m, curSite) || toast('Not enough money', 'bad'))); });
+  on('[data-gear]', b => { const m = b.dataset.gear; approve(HSx.cat(m).price, HSx.cat(m).name, act(() => HSx.buyNetGear(st, curSite, m) || toast('Not enough money', 'bad'))); });
+  on('[data-ladd]', b => { const [prov, t] = $('isp' + b.dataset.ladd).value.split(':'); const P = HSx.PROVIDERS[prov]; approve(P.setup[t], P.name, act(() => HSx.addLink(st, curSite, prov, +t) || toast(st.pro ? 'Not enough money, or buy the optics in the Shop first' : 'Not enough money', 'bad'))); });
+  on('[data-lup]', b => { const [i, t] = b.dataset.lup.split(':'); act(() => HSx.upgradeLink(st, curSite, +i, +t) || toast(st.pro ? 'Not enough money, or buy the optics first' : 'Not enough money', 'bad'))(); });
+  on('[data-ldrop]', b => act(() => HSx.dropLink(st, curSite, +b.dataset.ldrop))());
+  on('[data-optic]', b => act(() => HSx.buyOptic(st, b.dataset.optic, 2) || toast('Not enough money', 'bad'))());
+  on('[data-contain]', b => act(() => HSx.buyContainment(st, b.dataset.contain) || toast('Not enough money', 'bad'))());
+  on('[data-infra]', b => { const m = b.dataset.infra; approve(HSx.cat(m).price, HSx.cat(m).name, act(() => { const kind = HSx.cat(m).kind; const side = kind === 'cool' ? ['cool'] : ['ups', 'gen', 'solar', 'battery'];
+    const used = st.infra.filter(x => side.includes(x.kind) && x.site === curSite).map(x => x.spot); let spot = 0; while (used.includes(spot)) spot++; if (spot > 7) { toast('No more room on that wall', 'warn'); return; } HSx.buyInfra(st, m, spot, curSite); })); });
+  on('[data-license]', b => { const k = b.dataset.license, lc = HSx.licenseCost(k); approve(lc.money, licName(k) + ' license', act(() => { if (HSx.buyLicense(st, k)) toast(licName(k) + ' unlocked', 'good'); })); });
+  on('[data-floor]', b => { const z = zoneOf(b.dataset.floor), p = HSx.floorPrice(st, z.id); approve(p, z.name + ' floor', act(() => HSx.buyFloor(st, z.id))); });
+  on('[data-zone]', b => { const z = zoneOf(b.dataset.zone); approve(z.price, z.name, act(() => HSx.unlockZone(st, z.id))); });
+  on('[data-hire]', () => act(() => HSx.hireTech(st))());
+  on('[data-proj]', b => act(() => HSx.startProject(st, b.dataset.proj) || toast('Not enough free GPU IOPS routed to Agent Ops', 'warn'))());
+  on('[data-boost]', b => { const pid = b.dataset.boost; closePanel(); mini('Boost launch', ok => { HSx.boostProject(st, pid, ok ? 1 : 0.2); toast(ok ? 'Perfect boost' : 'Weak boost', ok ? 'good' : 'warn'); }); });
+  on('[data-speed]', b => { NET.settings({ speed: +b.dataset.speed }); });
+  bindExtras(on, Pb);
+  Pb.querySelectorAll('[data-assign]').forEach(s => s.addEventListener('change', () => { const v = s.value; act(() => HSx.assign(st, s.dataset.assign, v === 'idle' ? null : v === 'agent' ? 'agent' : { cust: v.split(':')[0], app: +v.split(':')[1] }))(); }));
+}
+
+// rack configurator state (kept while the page is open)
+const cfg = { model: 'rack1', tor: 'tor1', bays: Array(8).fill(null).map((_, i) => i < 4 ? { m: 'web1', self: false } : null) };
+const readyKit = () => st.kits && st.kits.find(k => k.site === curSite && st.t >= k.readyAt);
+
+// ---------- goggles: normal / thermal / network ----------
+let view = 0; const heatBoxes = [];
+function cycleView() { view = (view + 1) % 3; toast(['Normal view', 'Thermal goggles: racks and aisles by temperature', 'Network goggles: traffic on every uplink'][view]); applyView(); }
+function applyView() {
+  heatBoxes.forEach(b => scene.remove(b)); heatBoxes.length = 0;
+  renderer.toneMappingExposure = view ? 0.55 : 1.0; scene.fog.color.set(view === 1 ? '#1a0610' : view === 2 ? '#020a14' : '#15181d'); scene.background.set(view ? '#05070b' : '#15181d');
+  world.cables.forEach(c => { c.mesh.material.emissive = new THREE.Color(view === 2 && c.type === 'net' ? c.mesh.material.color : '#000'); c.mesh.material.emissiveIntensity = view === 2 ? 2 : 0; c.mesh.visible = view !== 1; c.balls.forEach(b => b.visible = view === 2); });
+  if (view === 1) {
+    st.racks.filter(r => r.site === curSite).forEach(r => { const t = Math.max(0, Math.min(1, (r.temp - 20) / 26)); const col = new THREE.Color().setHSL(0.62 - 0.62 * t, 1, 0.5);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(RACK_W + 0.05, RACK_H + 0.05, RACK_D + 0.05), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.55, depthWrite: false })); m.position.set(slotX(r.slot, r.zone), RACK_H / 2, zZ(r.zone)); scene.add(m); heatBoxes.push(m);
+      const hot = new THREE.Mesh(new THREE.PlaneGeometry(RACK_W, 1.0), new THREE.MeshBasicMaterial({ color: '#ff4020', transparent: true, opacity: 0.25 + 0.4 * t, depthWrite: false })); hot.rotation.x = -Math.PI / 2; hot.position.set(slotX(r.slot, r.zone), 0.02, zZ(r.zone) - r.face * (RACK_D / 2 + 0.5)); scene.add(hot); heatBoxes.push(hot);
+      const cold = new THREE.Mesh(new THREE.PlaneGeometry(RACK_W, 1.0), new THREE.MeshBasicMaterial({ color: '#2a7bff', transparent: true, opacity: 0.45, depthWrite: false })); cold.rotation.x = -Math.PI / 2; cold.position.set(slotX(r.slot, r.zone), 0.02, zZ(r.zone) + r.face * (RACK_D / 2 + 0.5)); scene.add(cold); heatBoxes.push(cold); });
+    st.infra.filter(x => x.site === curSite && x.kind === 'cool').forEach(x => { const p = infraPos(x); const m = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.2, 1.6), new THREE.MeshBasicMaterial({ color: '#2a7bff', transparent: true, opacity: 0.5, depthWrite: false })); m.position.set(p.x, 1.1, p.z); scene.add(m); heatBoxes.push(m); });
+  }
+}
+
+// ---------- spending approval, networking mode, travel ----------
+const pro = () => !!(st && st.pro);
+// Big buys: when the host turned the spending cap on and a Finance player is here, the server holds the
+// buy until Finance approves it. The action proxy at the top sends it with this price attached.
+function approve(price, what, fn) { approvalCtx = { price, what }; try { fn(); } finally { approvalCtx = null; } }
+function drive(to) {
+  const ov = $('game-mini'); uiOpen = true; miniOpen = true; if (locked) document.exitPointerLock();
+  $('miniBody').innerHTML = `<h2>Driving to ${esc(siteName(to))}</h2><p class="sub">Your other sites keep running. Alerts from them still show in your feed.</p><div class="bar" style="height:12px"><i id="drv" style="width:0%;background:var(--cy);transition:width ${reduce.matches ? 0.8 : 2.8}s linear"></i></div>`;
+  ov.classList.add('show'); requestAnimationFrame(() => requestAnimationFrame(() => $('drv').style.width = '100%'));
+  setTimeout(() => { curSite = to; resetWorld(); applySiteLook(); P.pos.set(VANPOS.x + 2.2, 1.7, VANPOS.z - 1.5); P.yaw = 0.4; P.pitch = -0.05;
+    syncScene(); applyView(); drawWall(); ov.classList.remove('show'); uiOpen = false; miniOpen = false; toast('Arrived at ' + siteName(to), 'good'); }, reduce.matches ? 900 : 3000);
+}
+
+// ---------- catch-the-green mini game (network reboot / boost) ----------
+let miniOpen = false;
+function mini(title, done) {
+  miniOpen = true; uiOpen = true; if (locked) document.exitPointerLock();
+  const zone = 0.6 + Math.random() * 3.5, width = 0.7; let a = 0, raf = 0, last = performance.now();
+  $('miniBody').innerHTML = `<h2>${esc(title)}</h2><p class="sub">Press E, Space or the button when the needle is in the green.</p><canvas id="mc" width="260" height="260" style="width:220px;height:220px"></canvas><div><button class="pri" id="mbtn" style="min-height:52px;min-width:160px">Catch!</button></div>`;
+  $('game-mini').classList.add('show'); const g = $('mc').getContext('2d');
+  const draw = (t) => { const dt = (t - last) / 1000; last = t; a = (a + dt * (reduce.matches ? 2.2 : 3.4)) % (Math.PI * 2);
+    g.clearRect(0, 0, 260, 260); g.lineWidth = 18; g.strokeStyle = '#1b283b'; g.beginPath(); g.arc(130, 130, 100, 0, 7); g.stroke();
+    g.strokeStyle = '#2fe08a'; g.beginPath(); g.arc(130, 130, 100, zone, zone + width); g.stroke();
+    g.strokeStyle = '#eaf4ff'; g.lineWidth = 5; g.beginPath(); g.moveTo(130, 130); g.lineTo(130 + Math.cos(a) * 112, 130 + Math.sin(a) * 112); g.stroke();
+    raf = requestAnimationFrame(draw); };
+  raf = requestAnimationFrame(draw);
+  const fin = () => { cancelAnimationFrame(raf); removeEventListener('keydown', kh, true); $('game-mini').classList.remove('show'); miniOpen = false; uiOpen = false; done(a >= zone && a <= zone + width); };
+  const kh = e => { if (e.key === 'e' || e.key === 'E' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fin(); } };
+  addEventListener('keydown', kh, true); $('mbtn').onclick = fin;
+}
+
+// ---------- feed / voice ----------
+function toast(msg, kind) { const f = $('feed'); const d = document.createElement('div'); d.className = 'ev ' + (kind || ''); d.textContent = msg; f.prepend(d); while (f.children.length > 6) f.lastChild.remove(); setTimeout(() => d.remove(), 7000); }
+function drawVoice() {
+  const I = NET.info(); const seats = I ? I.seats : [];
+  const mode = I && I.settings.voice === 'prox' ? 'proximity voice' : 'whole crew';
+  $('voice').innerHTML = seats.map(s => { const self = s.id === me.id, talk = NET.voice.isTalking(s.id, self), inVoice = self ? !!NET.voice.room : NET.voice.people.some(p => p.id === s.id);
+    return `<div class="vc ${talk ? 'talk' : ''}" style="${s.connected ? '' : 'opacity:.5'}"><div class="av" style="background:${s.color}">${esc((s.name[0] || '?').toUpperCase())}</div><div><div class="nm">${self ? 'You' : esc(s.name)}</div><div class="rl">${esc(s.role)}${self ? ' · ' + mode : inVoice ? '' : ' · no voice'}</div></div>
+    <svg class="mic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="${!self || NET.voice.micOn ? '#9fb3cc' : '#ff5767'}" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>${!self || NET.voice.micOn ? '' : '<path d="M4 4l16 16"/>'}</svg></div>`; }).join('');
+  const on = NET.voice.micOn; $('bMic').textContent = on ? 'MIC ON' : 'MIC OFF'; $('bMic').title = NET.voice.room ? '' : 'Voice is not connected'; $('bMic').className = 'pill ' + (on ? 'on' : 'off');
+  const cam = NET.voice.camOn; $('bCam').textContent = cam ? 'CAM ON' : 'CAM OFF'; $('bCam').className = 'pill ' + (cam ? 'on' : 'off');
+}
+$('bMic').onclick = () => { if (!NET.voice.room) { toast('Voice is not connected for this career', 'warn'); return; } void NET.voice.setMic(!NET.voice.micOn); };
+$('bCam').onclick = () => { if (!NET.voice.room) return; void NET.voice.setCamera(!NET.voice.camOn).then(() => toast(NET.voice.camOn ? 'Camera on: your crew sees you on your voice card' : 'Camera off')); };
+$('bAV').onclick = () => NET.av.open();
+$('bTab').onclick = () => openTablet();
+$('bEnd').onclick = () => endShift();
+$('bPager').onclick = () => openTablet('pager');
+const pings = [];
+function ping() {
+  if (!lookHit) return; ray.setFromCamera({ x: 0, y: 0 }, camera); const h = ray.intersectObjects(hitList, false)[0]; if (!h) return;
+  const s = label('PING', '#ffb020', 160, 64); s.position.copy(h.point).add(new THREE.Vector3(0, 0.4, 0)); s.scale.set(0.4, 0.16, 1); scene.add(s); pings.push({ s, until: performance.now() + 6000 }); NET.ping({ x: h.point.x, y: h.point.y, z: h.point.z, site: curSite });
+  toast('You pinged ' + (lookHit.kind === 'rack' ? 'Rack ' + HSx.rack(st, lookHit.id).label : lookHit.id || lookHit.rack || lookHit.kind) + ' for your crew', 'warn');
+}
+
+let handMode = 'idle';
+// ---------- build additions: contracts board, pager, used-gear market, crew ----------
+function rfpTab() {
+  const open = st.rfps || [], rv = st.rival || { name: HSx.RIVAL, rep: 20, wins: 0 };
+  const sites = HSx.SITES.filter(s => st.sites[s.id].open);
+  const cards = open.map(f => { const left = Math.max(0, f.expires - st.t), locked = st.rep < f.rep;
+    return `<div class="card${locked ? ' lockcard' : ''}"><h3>${esc(f.name)}</h3><p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
+      <p>SLA ${f.sla}% · about ${money(f.apps.reduce((a, [t, n]) => a + (t === 'S' ? 0 : n / 1000 * 0.8), 0) * f.pay * 60)}/min at list price · ${f.reqs.length ? f.reqs.length + ' later request' + (f.reqs.length > 1 ? 's' : '') + ' · ' : ''}closes in ${Math.ceil(left / 60)} min${locked ? ' · ' + red('needs reputation ' + f.rep) : ''}</p>
+      <div class="row"><label class="tag" for="bid${f.id}">Your price</label><select id="bid${f.id}">${[0.8, 0.9, 1, 1.1, 1.25, 1.4].map(b => `<option value="${b}" ${b === 1 ? 'selected' : ''}>x${b.toFixed(2)} ${b < 1 ? '(under list)' : b > 1 ? '(over list)' : '(list)'}</option>`).join('')}</select>
+      ${sites.length > 1 ? `<select id="bsite${f.id}" aria-label="Site">${sites.map(s => `<option value="${s.id}" ${s.id === curSite ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}
+      <button class="pri" data-bid="${f.id}" ${locked ? 'disabled' : ''}>Bid</button><button data-decline="${f.id}">Pass</button></div></div>`; }).join('');
+  return `<p class="sub">Customers post requests for proposals. You bid a price against <b>${esc(rv.name)}</b> (reputation ${Math.round(rv.rep)}, ${rv.wins} contracts won). A lower price wins, and your reputation counts in your favor: a well-known crew can charge more. Unanswered RFPs go to ${esc(rv.name)}.</p>
+    <p class="sub">Your reputation ${st.rep.toFixed(0)} · contracts won ${(st.stats || {}).rfpsWon || 0}</p><div class="grid">${cards || '<p class="sub">No open RFPs right now. New ones come in every few minutes.</p>'}</div>`;
+}
+function pagerTab() {
+  const open = (st.tickets || []).filter(t => !t.closed).sort((a, b) => a.due - b.due), done = (st.tickets || []).filter(t => t.closed).slice(-8).reverse();
+  const icon = { repair: '🔧', heat: '🌡', power: '⚡', cooling: '❄', security: '🛡', customer: '💬' };
+  const row = t => { const left = t.due - st.t, late = left < 0;
+    return `<div class="card" style="${late ? 'border-color:#ff5767' : ''}"><h3>${icon[t.kind] || '•'} ${esc(t.label)}</h3><p>${esc(siteName(t.site))} · ${late ? red('overdue ' + Math.ceil(-left / 60) + ' min') : 'respond within ' + Math.ceil(left / 60) + ' min'}${t.claimedBy ? ' · <span class="tag ok">' + esc(t.claimedBy) + ' is on it</span>' : ''}</p>
+      <div class="row">${t.claimedBy === me.name ? `<button data-claim="${t.id}:0">Unclaim</button>` : `<button class="pri" data-claim="${t.id}:1">I'm on it</button>`}${t.site !== curSite ? `<button data-drive="${t.site}">Drive there</button>` : ''}</div></div>`; };
+  const S = st.stats || {};
+  return `<p class="sub">Every problem opens a ticket with a response clock. Claim it so the crew knows who's going, then fix it. On time: +40 XP and a little reputation. Late: reputation -1.</p>
+    <p class="sub">Closed on time ${S.ticketsOnTime || 0} · late ${S.ticketsLate || 0}</p>
+    <h3>Open</h3><div class="grid" style="margin-bottom:14px">${open.map(row).join('') || '<p class="sub">All quiet. Nothing is broken.</p>'}</div>
+    ${done.length ? `<h3>Recently closed</h3><table><tbody>${done.map(t => `<tr><td>${esc(t.label)}</td><td>${t.closedAt <= t.due ? grn('on time') : red('late')}</td></tr>`).join('')}</tbody></table>` : ''}`;
+}
+function marketTab() {
+  const mk = st.market || { G: 1 }, ev = mk.event === 'shortage' ? amb('GPU shortage: used GPUs sell high, refurb GPUs cost more') : mk.event === 'crash' ? grn('GPU price crash: refurb GPUs are cheap') : 'Prices normal';
+  const mine = [];
+  st.racks.filter(r => r.site === curSite).forEach(r => { r.bays.forEach((d, i) => d && mine.push({ id: d.id, what: `${HSx.cat(d.model).name} · ${r.label} bay ${i + 1}`, x: d })); if (r.tor) mine.push({ id: r.tor.id, what: `${HSx.cat(r.tor.model).name} · ${r.label}`, x: r.tor, tor: r }); });
+  st.infra.filter(x => x.site === curSite).forEach(x => mine.push({ id: x.id, what: `${HSx.cat(x.model).name} (${x.id})`, x }));
+  const racks = st.racks.filter(r => r.site === curSite);
+  const offers = (st.refurb || []).map(q => { const c = HSx.cat(q.model), lv = st.level >= c.lvl; const fits = c.kind === 'switch' ? racks.filter(r => !r.tor) : racks.filter(r => r.bays.includes(null));
+    return `<div class="card"><h3>Refurb ${esc(c.name)}</h3><p>${Math.round(q.wear * 100)}% worn (fails sooner) · new costs ${money(c.price)}</p>${lv ? `<div class="row"><select id="rf${q.id}" aria-label="Rack">${fits.map(r => `<option value="${r.id}">${r.label}</option>`).join('')}</select><button class="pri" data-refurb="${q.id}" ${fits.length && st.money >= q.price ? '' : 'disabled'}>Buy ${money(q.price)}</button></div>` : `<span class="tag">Reach level ${c.lvl}</span>`}</div>`; }).join('');
+  return `<p class="sub">Sell old gear for part of its value (worn and broken gear is worth less), or buy refurbished gear at 60% of new. Refurb needs the level but no license. ${ev}.</p>
+    <h3>Refurbished stock</h3><div class="grid" style="margin-bottom:14px">${offers || '<p class="sub">Sold out. New stock comes in twice a day.</p>'}</div>
+    <h3>Sell gear at ${siteName(curSite)}</h3><table><tbody>${mine.map(m => `<tr><td>${esc(m.what)}${m.x.broken ? ' ' + red('broken') : ''}</td><td>${money(HSx.sellValue(st, m.x))}</td><td><button data-sell="${m.id}" style="min-height:30px">Sell</button></td></tr>`).join('') || '<tr><td>Nothing to sell here.</td></tr>'}</tbody></table>
+    <p class="sub" style="margin-top:6px">A switch with servers patched into it, or power and cooling a rack still uses, can't be sold until you unplug them.</p>`;
+}
+const chatLog = [];
+function crewTab() {
+  const I = NET.info(), host = NET.isHost(), S = I ? I.settings : {};
+  const seats = I ? I.seats : [];
+  const trophies = HSx.ACHIEVEMENTS.map(a => { const got = (st.trophies || {})[a.id] != null; return `<div class="card${got ? '' : ' lockcard'}" style="padding:8px 10px"><h3 style="font-size:14px">${got ? '🏆' : '🔒'} ${esc(a.name)}</h3><p style="margin:0">${esc(a.desc)}</p></div>`; }).join('');
+  const sel = (k, opts, cur) => `<select data-setting="${k}" ${host ? '' : 'disabled'} aria-label="${k}">${opts.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  return `<div class="grid" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)">
+    <div><h3>Crew (${seats.length} of ${I ? I.max : 8})</h3>${seats.map(s => `<div class="seat" style="margin-bottom:6px"><div class="av" style="background:${s.color}">${esc(s.name[0] || '?')}</div><div style="flex:1"><div style="font-weight:800">${esc(s.name)}${s.host ? ' (host)' : ''}${s.id === me.id ? ' · you' : ''}</div><div style="font-size:12px;color:var(--mut)">${s.connected ? esc(s.role) : 'reconnecting…'}</div></div>
+      ${s.id === me.id ? `<select data-role aria-label="Your role">${ROLES.map(r => `<option ${r === s.role ? 'selected' : ''}>${r}</option>`).join('')}</select>` : host && !s.host ? `<button data-kick="${s.id}">Remove</button>` : ''}</div>`).join('')}
+      <div class="row" style="margin:8px 0">${NET.bridge.inviteButtonHtml('Invite friends', 'pri')}<span class="sub" style="margin:0">Roles are just labels: everyone can do everything. Finance approves big buys when the spending cap is on.</span></div>
+      <h3 style="margin-top:12px">Crew chat</h3><div class="card" id="chatBox" style="height:150px;overflow:auto;font-size:13px">${chatLog.slice(-40).map(l => l.sys ? `<div style="color:var(--mut)">${esc(l.text)}</div>` : `<div><b>${esc(l.name)}</b> ${esc(l.text)}</div>`).join('')}</div>
+      <form class="row" id="chatForm" style="margin-top:6px"><input id="chatIn" maxlength="300" placeholder="Message the crew" aria-label="Message the crew" style="flex:1;height:38px;border-radius:9px;border:1px solid #33506f;background:#0b1524;color:var(--ink);padding:0 10px"><button class="pri">Send</button></form></div>
+    <div><h3>Career settings ${host ? '' : '<span class="tag">host only</span>'}</h3><div class="card">
+      <div class="row" style="margin-bottom:6px"><span style="width:110px">Trouble</span>${sel('failMul', [[0.4, 'Relaxed'], [1, 'Normal'], [2.2, 'Hardcore']], st.failMul || 1)}</div>
+      <div class="row" style="margin-bottom:6px"><span style="width:110px">Networking</span>${sel('pro', [['false', 'Simple'], ['true', 'Pro']], !!st.pro)}</div>
+      <div class="row" style="margin-bottom:6px"><span style="width:110px">Voice</span>${sel('voice', [['all', 'Whole crew'], ['prox', 'Proximity']], S.voice)}</div>
+      <div class="row" style="margin-bottom:6px"><span style="width:110px">Spending cap</span>${sel('spendCap', [['false', 'Anyone, any amount'], ['true', 'Over $10K needs Finance']], !!S.spendCap)}</div>
+      <div class="row" style="margin-bottom:6px"><span style="width:110px">Who can join</span>${sel('listed', [['true', 'Family (listed)'], ['false', 'Invite only']], !!S.listed)}</div>
+      <div class="row"><span style="width:110px">Game speed</span>${sel('speed', [[1, '1x'], [3, '3x'], [10, '10x']], S.speed || 1)}</div>
+      ${host ? '<div class="row" style="margin-top:8px"><button data-savenow>Save now</button></div>' : ''}</div>
+      <h3 style="margin-top:12px">Trophy wall · ${Object.keys(st.trophies || {}).length} of ${HSx.ACHIEVEMENTS.length}</h3><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">${trophies}</div></div></div>`;
+}
+function bindExtras(on, Pb) {
+  on('[data-bid]', b => { const f = b.dataset.bid, bid = +$('bid' + f).value, s = $('bsite' + f) ? $('bsite' + f).value : curSite; act(() => { const r = HSx.bidRfp(st, f, bid, s); if (r && r.won) toast('Bid sent', 'good'); })(); });
+  on('[data-decline]', b => act(() => HSx.declineRfp(st, b.dataset.decline))());
+  on('[data-claim]', b => { const [id, on1] = b.dataset.claim.split(':'); act(() => HSx.claimTicket(st, id, on1 === '1' ? me.name : null))(); });
+  on('[data-sell]', b => act(() => HSx.sellDevice(st, b.dataset.sell) || toast("Can't sell that while something still uses it", 'warn'))());
+  on('[data-refurb]', b => { const q = b.dataset.refurb, rid = $('rf' + q) && $('rf' + q).value; if (!rid) return; act(() => HSx.buyRefurb(st, q, rid) || toast('No room in that rack, or not enough money', 'bad'))(); });
+  on('[data-scrub]', b => act(() => HSx.scrubDdos(st, b.dataset.scrub) || toast('Not enough money', 'bad'))());
+  on('[data-kick]', b => NET.kick(b.dataset.kick));
+  on('[data-savenow]', () => { NET.save(); toast('Career saved', 'good'); });
+  Pb.querySelectorAll('[data-role]').forEach(s => s.addEventListener('change', () => NET.role(s.value)));
+  Pb.querySelectorAll('[data-setting]').forEach(s => s.addEventListener('change', () => { const k = s.dataset.setting; let v = s.value; if (v === 'true' || v === 'false') v = v === 'true'; else if (k === 'failMul' || k === 'speed') v = +v; NET.settings({ [k]: v }); }));
+  const cf = Pb.querySelector('#chatForm'); if (cf) cf.addEventListener('submit', e => { e.preventDefault(); const i = $('chatIn'); if (i.value.trim()) NET.chat(i.value.trim()); i.value = ''; });
+  const cb = Pb.querySelector('#chatBox'); if (cb) cb.scrollTop = cb.scrollHeight;
+}
+
+// ======================================================================
+// v4 look: graphics quality, lighting, LED glow, living details, doors,
+// first-person hands + tools, install animations, outside world + weather
+// ======================================================================
+const GFX = ['low', 'medium', 'high'];
+let gfx = localStorage.getItem('hs-gfx') || (touch ? 'medium' : 'high');
+const gq = () => GFX.indexOf(gfx);           // 0 low, 1 medium, 2 high
+const fx = { blinkers: [], shimmers: [], anims: [], seen: new Set(), ready: false, readyAt: 0, shadowDirty: true, shadowT: 0, devCache: {}, devT: 0 };
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const lerpC = (a, b, t) => new THREE.Color(a).lerp(new THREE.Color(b), clamp01(t));
+
+// ---------- reflections: a soft studio-style room baked into an environment map ----------
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envTex = (() => {
+  const es = new THREE.Scene();
+  es.add(new THREE.Mesh(new THREE.BoxGeometry(30, 8, 24), new THREE.MeshBasicMaterial({ color: '#4a4f57', side: THREE.BackSide })));
+  const fl = new THREE.Mesh(new THREE.PlaneGeometry(30, 24), new THREE.MeshBasicMaterial({ color: '#2a2d31' })); fl.rotation.x = -Math.PI / 2; fl.position.y = -3.9; es.add(fl);
+  const lm = new THREE.MeshBasicMaterial({ color: new THREE.Color('#fff4e6').multiplyScalar(3) });
+  for (let x = -12; x <= 12; x += 6) for (let z = -9; z <= 9; z += 4.5) { const p = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.5), lm); p.rotation.x = Math.PI / 2; p.position.set(x, 3.95, z); es.add(p); }
+  const t = pmrem.fromScene(es, 0.035).texture; es.traverse(o => { if (o.geometry) o.geometry.dispose(); }); return t;
+})();
+
+// ---------- shadows: one soft key light over the room; the shadow map only re-renders when something moves ----------
+renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
+sun.position.set(-5, 12, -8); sun.castShadow = true;
+Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 14, bottom: -14, near: 1, far: 40 }); sun.shadow.camera.updateProjectionMatrix();
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
+floor.receiveShadow = true;
+function shadowTag(root) {
+  root.traverse(o => { if (!o.isMesh) return; const g = o.geometry; if (!g.boundingBox) g.computeBoundingBox(); const s = g.boundingBox.getSize(new THREE.Vector3());
+    o.castShadow = !o.userData.skip && Math.max(s.x, s.y, s.z) > 0.3 && !(o.material && o.material.transparent); o.receiveShadow = false; });
+  fx.shadowDirty = true;
+}
+function applyGfx() {
+  const q = gq();
+  renderer.setPixelRatio(Math.min(devicePixelRatio, q === 0 ? 1 : touch ? 1.5 : 2)); resize();
+  renderer.shadowMap.enabled = q >= 1; sun.shadow.radius = q === 2 ? 4 : 2;
+  const ms = q === 2 ? 2048 : 1024; if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.set(ms, ms); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
+  scene.environment = q >= 1 ? envTex : null;
+  scene.children[0].intensity = q >= 1 ? 0.7 : 1.35;   // hemisphere: less fill when reflections add light
+  sun.intensity = q >= 1 ? 2.8 : 0.55; applySiteLook();
+  scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => m.needsUpdate = true); });
+  dust.visible = q >= 1; rays.forEach(r => r.visible = q >= 1);
+  fx.shimmers.forEach(s => s.visible = q === 2);
+  const b = $('bGfx'); if (b) { b.textContent = 'GFX ' + gfx[0].toUpperCase(); b.title = 'Graphics: ' + gfx; }
+  const sel = $('gfx-sel'); if (sel) sel.value = gfx;
+  fx.shadowDirty = true;
+}
+function setGfx(v) { gfx = v; localStorage.setItem('hs-gfx', v); applyGfx(); }
+
+// ---------- LED glow ----------
+const glowTex = canvasTex(64, 64, (g, w, h) => { const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, w, h); }).tex;
+const glowMats = {};
+function glowMat(col) { const k = '#' + col.getHexString(); return glowMats[k] || (glowMats[k] = new THREE.SpriteMaterial({ map: glowTex, color: col, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.85 })); }
+// heat shimmer: a faint moving haze above hot racks' exhaust
+const shimTex = canvasTex(64, 128, (g, w, h) => { for (let i = 0; i < 160; i++) { g.strokeStyle = `rgba(255,${140 + Math.random() * 80 | 0},90,${Math.random() * 0.25})`; g.lineWidth = 1 + Math.random() * 2; g.beginPath(); const x = Math.random() * w, y = Math.random() * h; g.moveTo(x, y); g.bezierCurveTo(x + 6, y - 10, x - 6, y - 20, x + 2, y - 30); g.stroke(); } }).tex;
+shimTex.wrapS = shimTex.wrapT = THREE.RepeatWrapping;
+const shimMat = new THREE.MeshBasicMaterial({ map: shimTex, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+
+// called by buildRack after every rebuild
+function fxRack(r, g) {
+  fx.blinkers = fx.blinkers.filter(b => b.root !== r.id); fx.shimmers = fx.shimmers.filter(s => s.userData.rack !== r.id);
+  g.traverse(o => {
+    if (!o.isMesh || !o.userData.glow) return;
+    const s = new THREE.Sprite(glowMat(o.material.color)); s.scale.setScalar(o.userData.glow === 2 ? 0.3 : 0.045); s.position.z = 0.004; s.visible = gq() >= 1; s.userData.glowSprite = true; o.add(s);
+    if (o.userData.blink) fx.blinkers.push({ m: o, dev: o.userData.blink, root: r.id, ph: Math.random() * 100 });
+  });
+  if (HSx.rackHeat(st, r) > 1.2) { const p = plane(0.55, 1.0, shimMat, 0, RACK_H + 0.45, -RACK_D / 2 - 0.15, g); p.userData.skip = true; p.userData.rack = r.id; p.visible = gq() === 2; fx.shimmers.push(p); }
+  if (gq() >= 1) shadowTag(g); else fx.shadowDirty = true;
+  // install animations: new racks roll in on a pallet jack, new servers slide in on their rails
+  const fresh = !fx.seen.has(r.id); fx.seen.add(r.id);
+  if (fx.ready && fresh) {
+    const to = g.position.clone(), from = to.clone().add(new THREE.Vector3(0, 0, r.face * 2.4));
+    const jack = new THREE.Group(); box(0.5, 0.08, 1.1, M.tape, 0, 0.05, 0, jack); box(0.06, 1.0, 0.06, M.frame, 0, 0.5, r.face * 0.62, jack); box(0.4, 0.04, 0.04, M.frame, 0, 1.0, r.face * 0.62, jack); jack.userData.skip = true;
+    scene.add(jack); g.position.copy(from); g.position.y = 0.09;
+    fx.anims.push({ t: 0, dur: 1.6, step: k => { const e = 1 - Math.pow(1 - k, 3); g.position.lerpVectors(from, to, e); g.position.y = k < 0.85 ? 0.09 : 0.09 * (1 - (k - 0.85) / 0.15); jack.position.set(g.position.x, 0, g.position.z); }, done: () => { g.position.copy(to); scene.remove(jack); } });
+  }
+  g.children.forEach(c => { const d = c.userData.dev; if (!d) return; const isNew = !fx.seen.has(d); fx.seen.add(d);
+    if (fx.ready && isNew && !fresh) { c.position.z = 0.75; fx.anims.push({ t: 0, dur: 0.8, step: k => { c.position.z = 0.75 * Math.pow(1 - k, 3); }, done: () => { c.position.z = 0; } }); } });
+}
+
+// ---------- dust motes drifting in the light ----------
+const dust = (() => {
+  const n = 700, pos = new Float32Array(n * 3); for (let i = 0; i < n; i++) { pos[i * 3] = (Math.random() - 0.5) * 28; pos[i * 3 + 1] = 0.3 + Math.random() * 3.6; pos[i * 3 + 2] = (Math.random() - 0.5) * 22; }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const p = new THREE.Points(geo, new THREE.PointsMaterial({ color: '#fff7e8', size: 0.018, map: glowTex, transparent: true, opacity: 0.55, depthWrite: false, sizeAttenuation: true }));
+  scene.add(p); return p;
+})();
+
+// ---------- outside world: south wall with the dock opening + high windows ----------
+const WALL_Z = ROOM.z, DOCK = { x0: VANPOS.x - 2.2, x1: VANPOS.x + 2.2, y0: 0, y1: 3.3 };
+const WINS = [-2.5, 2.5, 7.5, 12].map(x => ({ x0: x - 1.3, x1: x + 1.3, y0: 2.3, y1: 3.6 }));
+(function buildSouthWall() {
+  const holes = [DOCK, ...WINS], xs = [...new Set([-ROOM.x, ROOM.x, ...holes.flatMap(h => [h.x0, h.x1])])].sort((a, b) => a - b);
+  for (let i = 0; i < xs.length - 1; i++) { const x0 = xs[i], x1 = xs[i + 1], cx = (x0 + x1) / 2, hole = holes.find(h => cx > h.x0 && cx < h.x1);
+    const spans = hole ? [[0, hole.y0], [hole.y1, ROOM.h]] : [[0, ROOM.h]];
+    spans.forEach(([a, b]) => { if (b - a > 0.01) { const m = box(x1 - x0, b - a, 0.3, wallMat, cx, (a + b) / 2, WALL_Z); m.receiveShadow = true; m.castShadow = true; } }); }
+  const glass = new THREE.MeshStandardMaterial({ color: '#a8c8e0', metalness: 0.9, roughness: 0.05, transparent: true, opacity: 0.18, depthWrite: false });
+  WINS.forEach(w => { const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2, ww = w.x1 - w.x0, wh = w.y1 - w.y0;
+    plane(ww, wh, glass, cx, cy, WALL_Z - 0.02).rotation.y = Math.PI;
+    [[ww, 0.05, 0, wh / 2], [ww, 0.05, 0, -wh / 2], [0.05, wh, -ww / 2, 0], [0.05, wh, ww / 2, 0], [0.04, wh, 0, 0]].forEach(([a, b, dx, dy]) => box(a, b, 0.12, M.frame, cx + dx, cy + dy, WALL_Z - 0.05)); });
+  [-ROOM.x, ROOM.x].forEach(x => {});   // side walls unchanged
+})();
+// light rays from the windows (fake volumetric shafts) and their warm patches on the floor
+const rayMat = new THREE.MeshBasicMaterial({ color: '#ffe9c4', transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+const patchTex = canvasTex(64, 64, (g, w, h) => { const gr = g.createLinearGradient(0, 0, w, 0); gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.15, 'rgba(255,255,255,1)'); gr.addColorStop(0.85, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, w, h); }).tex;
+const patchMat = new THREE.MeshBasicMaterial({ color: '#ffe2b0', map: patchTex, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false });
+const rays = WINS.map(w => { const g = new THREE.Group(); const cx = (w.x0 + w.x1) / 2, ww = w.x1 - w.x0;
+  // a sheared box from the window down and into the room
+  const geo = new THREE.BoxGeometry(ww, 1.3, 0.02); const pos = geo.attributes.position;
+  const shaft = new THREE.Mesh(new THREE.PlaneGeometry(ww, 3.6), rayMat); shaft.position.set(cx, 1.65, WALL_Z - 1.6); shaft.rotation.x = -0.72; shaft.userData.skip = true; g.add(shaft);
+  const shaft2 = shaft.clone(); shaft2.position.z -= 0.4; shaft2.position.y -= 0.1; g.add(shaft2);
+  const patch = new THREE.Mesh(new THREE.PlaneGeometry(ww, 1.4), patchMat); patch.rotation.x = -Math.PI / 2; patch.position.set(cx, 0.008, WALL_Z - 3.4); g.add(patch); geo.dispose();
+  scene.add(g); return g; });
+
+// sky dome with a day/night gradient
+const skyMat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { top: { value: new THREE.Color('#4f8fd6') }, hor: { value: new THREE.Color('#bcd6ec') }, sunDir: { value: new THREE.Vector3(0, 0.5, 1) }, sunCol: { value: new THREE.Color('#fff2d0') }, flash: { value: 0 } },
+  vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'uniform vec3 top; uniform vec3 hor; uniform vec3 sunDir; uniform vec3 sunCol; uniform float flash; varying vec3 vP; void main(){ float h = clamp(vP.y,0.0,1.0); vec3 c = mix(hor, top, pow(h,0.6)); float s = max(dot(vP, normalize(sunDir)),0.0); c += sunCol * (pow(s,600.0)*2.0 + pow(s,8.0)*0.25); c += vec3(flash); gl_FragColor = vec4(c,1.0); }' });
+const sky = new THREE.Mesh(new THREE.SphereGeometry(74, 24, 16), skyMat); sky.frustumCulled = false; sky.renderOrder = -1; scene.add(sky);   // follows the camera, inside the far plane
+// lot, fence, power line, street lights, a couple of parked cars, distant skyline
+const outside = new THREE.Group(); scene.add(outside);
+const outMats = [];   // unlit materials we tint by daylight
+function outMat(col, extra) { const m = new THREE.MeshBasicMaterial(Object.assign({ color: col }, extra || {})); m.userData.base = new THREE.Color(col); outMats.push(m); return m; }
+const lotTex = canvasTex(512, 512, (g, w, h) => { g.fillStyle = '#56585b'; g.fillRect(0, 0, w, h); noise(g, w, h, 0.1, 12000); g.strokeStyle = '#e8e2c8'; g.lineWidth = 4; for (let x = 20; x < w; x += 52) { g.beginPath(); g.moveTo(x, 300); g.lineTo(x, 400); g.stroke(); } g.fillStyle = '#d7c14a'; for (let x = 0; x < w; x += 60) g.fillRect(x, 200, 30, 6); });
+lotTex.tex.wrapS = lotTex.tex.wrapT = THREE.RepeatWrapping; lotTex.tex.repeat.set(4, 2);
+const lot = new THREE.Mesh(new THREE.PlaneGeometry(140, 60), outMat('#ffffff', { map: lotTex.tex })); lot.rotation.x = -Math.PI / 2; lot.position.set(0, -0.01, WALL_Z + 30.2); outside.add(lot);
+const apron = new THREE.Mesh(new THREE.PlaneGeometry(12, 6), outMat('#8e8f8f')); apron.rotation.x = -Math.PI / 2; apron.position.set(VANPOS.x, 0.0, WALL_Z + 3.2); outside.add(apron);
+const fenceM = outMat('#8b939b'); for (let x = -40; x <= 40; x += 3) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.2, 6), fenceM); p.position.set(x, 1.1, WALL_Z + 22); outside.add(p); }
+const mesh = new THREE.Mesh(new THREE.PlaneGeometry(80, 2), outMat('#9aa3ab', { transparent: true, opacity: 0.35, side: THREE.DoubleSide })); mesh.position.set(0, 1.1, WALL_Z + 22); outside.add(mesh);
+const poleM = outMat('#6b5a45'), wireM = new THREE.LineBasicMaterial({ color: '#1c1f22' });
+const poleX = [-42, -24, -6, 12, 30, 48];
+poleX.forEach(x => { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 11, 8), poleM); p.position.set(x, 5.5, WALL_Z + 30); outside.add(p); const arm = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 0.14), poleM); arm.position.set(x, 10.4, WALL_Z + 30); outside.add(arm); });
+[-1.1, 0, 1.1].forEach(dx => { const pts = []; for (let i = 0; i < poleX.length - 1; i++) for (let k = 0; k <= 12; k++) { const t = k / 12, x = poleX[i] + (poleX[i + 1] - poleX[i]) * t; pts.push(new THREE.Vector3(x + dx, 10.5 - Math.sin(t * Math.PI) * 0.9, WALL_Z + 30)); }
+  outside.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), wireM)); });
+const lampHeads = [];
+[-20, -4, 12, 28].forEach(x => { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 6, 8), outMat('#7d8790')); p.position.set(x, 3, WALL_Z + 12); outside.add(p);
+  const h = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.12, 0.3), outMat('#2b3036')); h.position.set(x + 0.3, 6, WALL_Z + 12); outside.add(h);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: '#ffd9a0', blending: THREE.AdditiveBlending, transparent: true, depthWrite: false })); glow.scale.setScalar(2.2); glow.position.set(x + 0.3, 5.85, WALL_Z + 12); outside.add(glow); lampHeads.push(glow);
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(3.2, 24), new THREE.MeshBasicMaterial({ color: '#ffcf8a', map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })); pool.rotation.x = -Math.PI / 2; pool.position.set(x + 0.3, 0.02, WALL_Z + 12); outside.add(pool); lampHeads.push(pool); });
+[[-1, '#9b2335'], [4, '#3d5a80'], [9, '#d7d7d2'], [15, '#2f3e46']].forEach(([x, c]) => { const car = new THREE.Group(); const b = outMat(c);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.7, 4.2), b); body.position.y = 0.6; car.add(body); const cab = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.55, 2.2), outMat('#20262c')); cab.position.set(0, 1.2, -0.2); car.add(cab);
+  car.position.set(x, 0, WALL_Z + 16); outside.add(car); });
+// skyline: facades swap to lit windows at night
+const facadeDay = canvasTex(128, 256, (g, w, h) => { g.fillStyle = '#9aa3ad'; g.fillRect(0, 0, w, h); g.fillStyle = '#5d6b7a'; for (let y = 8; y < h; y += 16) for (let x = 8; x < w; x += 16) g.fillRect(x, y, 9, 10); }).tex;
+const facadeNight = canvasTex(128, 256, (g, w, h) => { g.fillStyle = '#14181f'; g.fillRect(0, 0, w, h); for (let y = 8; y < h; y += 16) for (let x = 8; x < w; x += 16) { g.fillStyle = Math.random() < 0.38 ? (Math.random() < 0.7 ? '#ffd58a' : '#bfe0ff') : '#1d232c'; g.fillRect(x, y, 9, 10); } }).tex;
+const towerMat = new THREE.MeshBasicMaterial({ map: facadeDay, color: '#ffffff' });
+for (let i = 0; i < 26; i++) { const w = 6 + Math.random() * 8, hh = 10 + Math.random() * 34, d = 6 + Math.random() * 6; const t = new THREE.Mesh(new THREE.BoxGeometry(w, hh, d), towerMat); t.position.set(-60 + i * 5 + Math.random() * 3, hh / 2, WALL_Z + 40 + Math.random() * 12); outside.add(t); }
+// weather particles (only seen outside)
+const wxN = 2200, wxPos = new Float32Array(wxN * 3);
+for (let i = 0; i < wxN; i++) { wxPos[i * 3] = (Math.random() - 0.5) * 60; wxPos[i * 3 + 1] = Math.random() * 22; wxPos[i * 3 + 2] = WALL_Z + 0.6 + Math.random() * 30; }
+const wxGeo = new THREE.BufferGeometry(); wxGeo.setAttribute('position', new THREE.BufferAttribute(wxPos, 3));
+const wx = new THREE.Points(wxGeo, new THREE.PointsMaterial({ color: '#ffffff', size: 0.08, map: glowTex, transparent: true, opacity: 0.9, depthWrite: false })); wx.visible = false; scene.add(wx);
+let flash = 0, flashT = 3;
+function weather() {
+  if (!st) return { name: 'Clear', icon: '☀', rain: 0, snow: 0, cloud: 0, storm: false };
+  return HSx.weather(st, curSite);
+}
+function updateOutside(dt) {
+  sky.position.set(camera.position.x, 0, camera.position.z);
+  const hr = st ? HSx.hourOf(st) : 15, W = weather();
+  const day = clamp01(Math.sin((hr - 6) / 12 * Math.PI) * 1.6), dusk = clamp01(1 - Math.abs(hr - 6.5) / 1.2) + clamp01(1 - Math.abs(hr - 18.5) / 1.2);
+  const lightLvl = Math.max(0.08, day * (1 - W.cloud * 0.55));
+  skyMat.uniforms.top.value.copy(lerpC('#04070f', '#3f7fd0', day)).lerp(new THREE.Color('#6e7680'), W.cloud * day * 0.8);
+  skyMat.uniforms.hor.value.copy(lerpC('#0e1522', '#c4dbef', day)).lerp(new THREE.Color('#ff9a5a'), dusk * 0.55 * (1 - W.cloud)).lerp(new THREE.Color('#8d949b'), W.cloud * day * 0.7);
+  const ang = (hr - 6) / 12 * Math.PI; skyMat.uniforms.sunDir.value.set(-Math.cos(ang), Math.sin(ang), 0.9); skyMat.uniforms.sunCol.value.set(day > 0.02 && W.cloud < 0.8 ? '#fff0cc' : '#000000');
+  outMats.forEach(m => m.color.copy(m.userData.base).multiplyScalar(0.18 + 0.82 * lightLvl));
+  const night = day < 0.25; if ((towerMat.map === facadeNight) !== night) { towerMat.map = night ? facadeNight : facadeDay; towerMat.needsUpdate = true; } towerMat.color.setScalar(night ? 1 : 0.35 + 0.65 * lightLvl);
+  lampHeads.forEach(l => { l.visible = day < 0.35; });
+  rayMat.opacity = 0.075 * day * (1 - W.cloud); patchMat.opacity = 0.28 * day * (1 - W.cloud);
+  if (view === 0) { scene.fog.color.copy(skyMat.uniforms.hor.value); scene.fog.near = 30; scene.fog.far = W.rain || W.snow ? 70 : 120; }
+  // particles
+  wx.visible = !!(W.rain || W.snow); if (wx.visible) { const spd = W.snow ? 1.3 : 16, a = wxGeo.attributes.position.array, sway = W.snow ? 0.4 : 0.1;
+    wx.material.size = W.snow ? 0.2 : 0.07; wx.material.opacity = W.snow ? 0.95 : 0.55; wx.material.color.set(W.snow ? '#ffffff' : '#bfd3e6');
+    for (let i = 0; i < wxN; i++) { a[i * 3 + 1] -= spd * dt; a[i * 3] += Math.sin((a[i * 3 + 1] + i) * 0.7) * sway * dt; if (a[i * 3 + 1] < 0) a[i * 3 + 1] += 22; }
+    wxGeo.attributes.position.needsUpdate = true; }
+  // lightning in storms
+  if (W.storm && !reduce.matches) { flashT -= dt; if (flashT <= 0) { flash = 1.4; flashT = 4 + Math.random() * 7; } }
+  flash = Math.max(0, flash - dt * 4); skyMat.uniforms.flash.value = flash > 0.7 || (flash > 0.2 && flash < 0.4) ? flash * 0.6 : 0;
+  lot.material.color.multiplyScalar(1 + skyMat.uniforms.flash.value * 1.5);
+}
+
+// ---------- first-person hands and tools (drawn last so they never clip into racks) ----------
+const handScene = new THREE.Scene(); handScene.add(new THREE.HemisphereLight('#f4f6ff', '#3a3f48', 1.6)); const handKey = new THREE.DirectionalLight('#ffffff', 1.2); handKey.position.set(1, 2, 1); handScene.add(handKey);
+handScene.environment = envTex;
+const rig = new THREE.Group(); handScene.add(rig);
+const skin = new THREE.MeshStandardMaterial({ color: '#c8977a', roughness: 0.75 }), sleeve = new THREE.MeshStandardMaterial({ color: '#1f2e44', roughness: 0.9 }), cuff = new THREE.MeshStandardMaterial({ color: '#2ee6ff', roughness: 0.5, emissive: '#0a3a44' });
+function makeHand(side) {
+  const g = new THREE.Group();
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.05, 0.34, 12), sleeve); arm.rotation.x = Math.PI / 2; arm.position.z = 0.17; g.add(arm);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.02, 12), cuff); band.rotation.x = Math.PI / 2; band.position.z = 0.0; g.add(band);
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.03, 0.085), skin); palm.position.set(0, 0, -0.05); g.add(palm);
+  for (let f = 0; f < 4; f++) { const fg = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.045, 3, 6), skin); fg.rotation.x = Math.PI / 2 - 0.35; fg.position.set(-0.027 + f * 0.018, -0.01, -0.11); g.add(fg); }
+  const th = new THREE.Mesh(new THREE.CapsuleGeometry(0.01, 0.035, 3, 6), skin); th.rotation.set(Math.PI / 2, 0, side * 0.9); th.position.set(side * 0.045, 0.0, -0.06); g.add(th);
+  return g;
+}
+const handR = makeHand(-1), handL = makeHand(1); rig.add(handR, handL);
+// tools
+const spool = new THREE.Group(); { const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.07, 14), new THREE.MeshStandardMaterial({ color: '#30353b', metalness: 0.4 })); hub.rotation.z = Math.PI / 2; spool.add(hub);
+  [-0.036, 0.036].forEach(x => { const f = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.006, 24), new THREE.MeshStandardMaterial({ color: '#d33b2c', roughness: 0.5 })); f.rotation.z = Math.PI / 2; f.position.x = x; spool.add(f); });
+  const wind = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.066, 24), new THREE.MeshStandardMaterial({ color: '#4a9ff5', roughness: 0.6 })); wind.rotation.z = Math.PI / 2; spool.add(wind); spool.userData.wind = wind; }
+const driver = new THREE.Group(); { const h = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.02, 0.11, 10), new THREE.MeshStandardMaterial({ color: '#f2c230', roughness: 0.5 })); h.rotation.x = Math.PI / 2; driver.add(h);
+  const s = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.12, 8), new THREE.MeshStandardMaterial({ color: '#c9ced4', metalness: 1, roughness: 0.25 })); s.rotation.x = Math.PI / 2; s.position.z = -0.11; driver.add(s); }
+const tab = new THREE.Group(); { const b = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.01), new THREE.MeshStandardMaterial({ color: '#15181c', metalness: 0.6, roughness: 0.3 })); tab.add(b);
+  const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 0.14), new THREE.MeshBasicMaterial({ color: '#0e2a3a' })); scr.position.z = 0.006; tab.add(scr); }
+const carried = new THREE.Group(); { const c = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.09, 0.5), M.chassis); carried.add(c); const f = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.09), faceMat('web1')); f.position.z = -0.251; f.rotation.y = Math.PI; carried.add(f); }
+spool.scale.setScalar(0.6); rig.add(spool, driver, tab, carried);
+let bobT = 0; const lastPos = new THREE.Vector3();
+function needsFix(h) {
+  if (!h || !st) return false;
+  if (h.kind === 'server' || h.kind === 'rack' || h.kind === 'torface') { const r = HSx.rack(st, h.rack || h.id); return !!(r && (r.bays.some(d => d && d.broken) || (r.tor && r.tor.broken))); }
+  if (['ups', 'gen', 'cool', 'solar', 'battery'].includes(h.kind)) { const x = HSx.infra(st, h.id); return !!(x && (x.broken || x.tripped || (x.filter != null && x.filter < 0.3))); }
+  if (h.kind === 'core' || h.kind === 'coreface') { const c = st.cores.find(c => c.id === h.id); return !!(c && c.broken); }
+  return false;
+}
+function updateHands(dt, t) {
+  rig.visible = playing && gq() >= 0 && !miniOpen;
+  if (!rig.visible) return;
+  rig.position.copy(camera.position); rig.quaternion.copy(camera.quaternion);
+  const moving = P.pos.distanceTo(lastPos) > 0.002; lastPos.copy(P.pos); bobT += moving ? dt * 9 : dt * 1.5;
+  const bob = moving ? 0.012 : 0.003, bx = Math.sin(bobT) * bob, by = Math.abs(Math.cos(bobT)) * bob;
+  const mode = uiOpen && panelKind === 'tablet' ? 'tablet' : cableMode ? 'cable' : needsFix(lookHit) ? 'fix' : (st && st.kits.some(k => k.site === curSite && st.t >= k.readyAt) && lookHit && lookHit.kind === 'slot') ? 'carry' : 'idle';
+  handMode = mode;
+  const R = { idle: [0.2, -0.27, -0.36, 0.1, 0.15], cable: [0.17, -0.2, -0.38, 0.2, 0.25], fix: [0.16, -0.19, -0.37, 0.3, 0.1], tablet: [0.12, -0.2, -0.33, 0.5, -0.1], carry: [0.2, -0.22, -0.42, 0.3, 0] }[mode];
+  const L = { idle: [-0.22, -0.3, -0.38, 0.1, -0.15], cable: [-0.2, -0.28, -0.4, 0.15, -0.2], fix: [-0.22, -0.3, -0.38, 0.1, -0.15], tablet: [-0.12, -0.2, -0.33, 0.5, 0.1], carry: [-0.2, -0.22, -0.42, 0.3, 0] }[mode];
+  const k = 1 - Math.pow(0.0005, dt);
+  handR.position.lerp(new THREE.Vector3(R[0] + bx, R[1] - by, R[2]), k); handR.rotation.x += (R[3] - handR.rotation.x) * k; handR.rotation.y += (R[4] - handR.rotation.y) * k;
+  handL.position.lerp(new THREE.Vector3(L[0] + bx, L[1] - by, L[2]), k); handL.rotation.x += (L[3] - handL.rotation.x) * k; handL.rotation.y += (L[4] - handL.rotation.y) * k;
+  spool.visible = mode === 'cable'; driver.visible = mode === 'fix'; tab.visible = mode === 'tablet'; carried.visible = mode === 'carry';
+  if (spool.visible) { spool.position.copy(handR.position).add(new THREE.Vector3(-0.01, 0.04, -0.08)); spool.rotation.x += dt * 2; spool.userData.wind.material.color.set(cableMode.type === 'power' ? '#8d1b1b' : cableMode.type === 'cool' ? '#2f7dd8' : cableCol(cableMode.ctype || 'cat6')); }
+  if (driver.visible) { driver.position.copy(handR.position).add(new THREE.Vector3(0, 0.03, -0.1)); driver.rotation.set(0.25, 0, Math.sin(t / 120) * 0.6); }
+  if (tab.visible) { tab.position.set((handR.position.x + handL.position.x) / 2, -0.17, -0.36); tab.rotation.set(-0.35, 0, 0); }
+  if (carried.visible) { carried.position.set(0, -0.2 - by, -0.5); carried.rotation.set(0.15, 0, 0); }
+}
+
+// ---------- living details, doors, animations: once per frame ----------
+const doorTmp = new THREE.Vector3();
+function fxTick(dt, t) {
+  if (!st) return;
+  if (!fx.ready && playing && t > fx.readyAt) fx.ready = true;
+  // activity LEDs blink faster with load
+  fx.devT -= dt; if (fx.devT <= 0) { fx.devT = 0.5; fx.devCache = {}; st.racks.forEach(r => r.bays.forEach(d => { if (d) fx.devCache[d.id] = d.util || 0; })); }
+  if (!reduce.matches) fx.blinkers.forEach(b => { const u = fx.devCache[b.dev] || 0; const rate = 2 + u * 16; b.m.visible = Math.sin(t / 1000 * rate + b.ph) + Math.sin(t / 1000 * rate * 2.3 + b.ph * 3) > 1.4 - u * 1.6; });
+  fx.shimmers.forEach(s => { s.material.map.offset.y -= dt * 0.35; s.material.map.offset.x = Math.sin(t / 900) * 0.05; });
+  // fans spin with load (CRACs, in-row, generators)
+  st.infra.filter(x => x.site === curSite).forEach(x => { const w = world.infra[x.id]; if (w && w.g.userData.fan) { const load = x.kind === 'cool' ? clamp01((x.heat || 0) / Math.max(1, x.cap || 1)) : x.state === 'run' ? 1 : 0; w.g.userData.fan.rotation.y += dt * (2 + 22 * load); } });
+  // shadow casting for other gear, tagged once
+  if (gq() >= 1) [...Object.values(world.infra).map(w => w.g), ...Object.values(world.cores), ...world.fws].forEach(g => { if (g && !g.userData.shadowed) { g.userData.shadowed = true; shadowTag(g); } });
+  // dust drifts
+  if (dust.visible) { dust.rotation.y = Math.sin(t / 40000) * 0.05; dust.position.y = Math.sin(t / 7000) * 0.15; }
+  // rack doors swing open as you walk up
+  // only the one rack you are standing at (or have open) swings its door, so neighbours stay closed
+  let nearId = null, best = 1.6;
+  Object.entries(world.racks).forEach(([id, w]) => { if (!w.hinge) return; const r = HSx.rack(st, id); if (!r) return; w.g.getWorldPosition(doorTmp);
+    const fx_ = doorTmp.x, fz = doorTmp.z + r.face * (RACK_D / 2 + 0.5), d = Math.hypot(P.pos.x - fx_, P.pos.z - fz); if (d < best && (P.pos.z - doorTmp.z) * r.face > 0.3) { best = d; nearId = id; } });
+  if (lookHit && (lookHit.rack || (lookHit.kind === 'rack' && lookHit.id))) { const lid = lookHit.rack || lookHit.id; const w = world.racks[lid]; if (w) { w.g.getWorldPosition(doorTmp); if (P.pos.distanceTo(doorTmp) < 2.6) nearId = lid; } }
+  Object.entries(world.racks).forEach(([id, w]) => { if (!w.hinge) return;
+    const open = (playing && id === nearId) || (uiOpen && panelKind === 'rack' && panelArg === id) || view !== 0;
+    const target = open ? -1.95 : 0; w.hinge.rotation.y += (target - w.hinge.rotation.y) * (1 - Math.pow(0.002, dt)); });
+  // install animations
+  for (let i = fx.anims.length - 1; i >= 0; i--) { const a = fx.anims[i]; a.t += dt; const k = Math.min(1, a.t / a.dur); a.step(k); if (k >= 1) { a.done && a.done(); fx.anims.splice(i, 1); } fx.shadowDirty = true; }
+  // a wrapped pallet waits at the dock while a rack kit is there
+  const kitHere = st.kits.filter(k => k.site === curSite);
+  pallet.visible = kitHere.length > 0; if (pallet.visible) { const rdy = kitHere.some(k => st.t >= k.readyAt); palletLab.visible = true; palletLab.material.map = rdy ? palletReady.tex : palletWait.tex; }
+  updateOutside(dt);
+  updateHands(dt, t);
+  // shadows refresh: when dirty, else slowly
+  fx.shadowT += dt; if (renderer.shadowMap.enabled && (fx.shadowDirty || fx.shadowT > 2)) { renderer.shadowMap.needsUpdate = true; fx.shadowDirty = false; fx.shadowT = 0; }
+}
+// pallet with a stretch-wrapped rack kit
+const pallet = new THREE.Group(); { box(0.9, 0.14, 1.2, new THREE.MeshStandardMaterial({ color: '#a7865a', roughness: 0.9 }), 0, 0.07, 0, pallet); box(0.66, 2.0, 1.1, new THREE.MeshStandardMaterial({ color: '#d9e4ea', roughness: 0.3, metalness: 0.1, transparent: true, opacity: 0.85 }), 0, 1.15, 0, pallet); box(0.6, 1.95, 1.04, M.frame, 0, 1.15, 0, pallet); }
+const palletWait = canvasTex(256, 64, (g) => { g.fillStyle = '#16191ee6'; g.fillRect(0, 0, 256, 64); g.fillStyle = '#ffd36a'; g.font = '700 26px Inter, sans-serif'; g.textAlign = 'center'; g.fillText('Rack kit arriving', 128, 42); });
+const palletReady = canvasTex(256, 64, (g) => { g.fillStyle = '#16191ee6'; g.fillRect(0, 0, 256, 64); g.fillStyle = '#7dffbe'; g.font = '700 24px Inter, sans-serif'; g.textAlign = 'center'; g.fillText('Kit ready: E on a slot', 128, 42); });
+const palletLab = new THREE.Sprite(new THREE.SpriteMaterial({ map: palletWait.tex, depthWrite: false, transparent: true })); palletLab.scale.set(1.2, 0.3, 1); palletLab.position.set(0, 2.55, 0); pallet.add(palletLab);
+pallet.position.set(VANPOS.x + 3.3, 0, VANPOS.z + 0.6); pallet.visible = false; scene.add(pallet);
+
+// render the world, then the hands on top
+renderer.autoClear = false;
+function fxRender() { renderer.clear(); renderer.render(scene, camera); if (rig.visible) { renderer.clearDepth(); renderer.render(handScene, camera); } }
+function fxReset(t) { fx.ready = false; fx.readyAt = (t || performance.now()) + 1200; fx.anims.length = 0; fx.blinkers.length = 0; fx.shimmers.length = 0; fx.shadowDirty = true; }
+$('bGfx').onclick = () => { setGfx(GFX[(gq() + 1) % 3]); toast('Graphics: ' + gfx, 'good'); };
+$('gfx-sel').onchange = e => setGfx(e.target.value);
+applyGfx();
+
+// ---------- setup presets ----------
+// a fully wired rack: ToR, A/B PDUs, cooling, uplinks to Core A (+B), every server patched
+function wireRack(r, upsA, upsB, cool, both, ctype, torM) {
+  HSx.installSwitch(st, r.id, torM || 'tor1'); HSx.cable(st, r.id, 'power', upsA.id); if (upsB) HSx.cable(st, r.id, 'power', upsB.id);
+  HSx.cable(st, r.id, 'cool', cool.id); HSx.cable(st, r.id, 'net', r.site + ':coreA', ctype || 'cat6'); if (both) HSx.cable(st, r.id, 'net', r.site + ':coreB', ctype || 'cat6');
+}
+function fill(r, list) { list.forEach((m, i) => m && HSx.installServer(st, r.id, m, i)); HSx.patchAll(st, r.id); HSx.autoAssignRack(st, r.id); }
+function resetWorld() {
+  fxReset();
+  Object.values(world.racks).forEach(w => drop(w.g)); Object.values(world.infra).forEach(w => drop(w.g));
+  Object.values(world.slots).forEach(drop); world.fws.forEach(drop); world.aisles.forEach(drop);
+  world.cables.forEach(c => { scene.remove(c.mesh); c.balls.forEach(b => scene.remove(b)); });
+  Object.values(world.cores).forEach(drop);
+  Object.assign(world, { racks: {}, infra: {}, cores: {}, slots: {}, cables: [], fws: [], aisles: [], cableSig: '', zoneSig: '', fwSig: '', aisleSig: '', ispSig: '' });
+}
+
+// ---------- the real game: careers on the server ----------
+// The server runs the clock and every action. Snapshots (about once a second, and right after any
+// action) replace our copy of the career; our own actions apply here at once so clicks feel instant.
+let careerOn = false, lastSnapAt = 0;
+function enterCareer() {
+  resetWorld(); curSite = curSite && st.sites[curSite] && st.sites[curSite].open ? curSite : 'garage';
+  P.pos.set(0, 1.7, 7.5); P.yaw = 0; P.pitch = -0.1;
+  applySiteLook(); syncScene(); drawWall(); drawVoice();
+  ['top', 'voice', 'feed', 'cross', 'hint'].forEach(id => $(id).style.display = ''); $('top').style.display = 'flex';
+  if (touch) $('touch').style.display = 'block';
+  $('lobby').classList.remove('show'); playing = true; careerOn = true;
+  if (!st.racks.length) {
+    setTimeout(() => toast('Start here: look at a glowing floor slot and press E to place your first rack. The arrow shows which way its front should face.', 'warn'), 600);
+    setTimeout(() => toast('Then open it: add a ToR switch and servers, patch each server into a switch port, and run power to the UPS, cooling, and an uplink to a core port.', 'warn'), 4600);
+    setTimeout(() => toast('Customers come from the RFP board on your tablet (T): bid against NimbusCore to win them.', 'warn'), 8600);
+  }
+}
+function onSnap(s) {
+  const first = !careerOn;
+  st = s.st; lastSnapAt = performance.now();
+  if (first) enterCareer();
+  (s.events || []).forEach(e => {
+    if (e.type === 'log' && e.kind && e.kind !== 'info') toast(e.msg, e.kind);
+    else if (e.type === 'welcome') toast(e.msg, 'warn');
+    else if (e.type === 'page') { toast('📟 ' + e.msg, 'bad'); beep(); }
+    else if (e.type === 'rfp') toast('New RFP on the board: ' + e.msg.replace(/^New RFP: /, ''), 'good');
+    if (e.type === 'blackout' && e.site === curSite) blackout(true);
+    if (e.type === 'grid' && e.site === curSite) blackout(false);
+  });
+  drawApprovals(); hud();
+}
+function beep() { try { const a = beep.ctx || (beep.ctx = new AudioContext()); const o = a.createOscillator(), g = a.createGain(); o.frequency.value = 880; g.gain.value = 0.04; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + 0.12); } catch (e) { /* no audio */ } }
+// Finance approvals: the Finance player (or the host) sees a card for each big buy waiting on them
+function drawApprovals() {
+  const I = NET.info(), el = $('approve'); if (!I || !el) return;
+  const mine = I.pending.filter(() => me.role === 'Finance' || NET.isHost());
+  const key = mine.map(p => p.id).join(); if (key === drawApprovals.key) return; drawApprovals.key = key;   // never redraw under the pointer
+  el.style.display = mine.length ? 'flex' : 'none';
+  el.innerHTML = mine.map(p => `<div class="ev warn" style="pointer-events:auto"><b>${esc(p.by)}</b> wants to buy ${esc(p.what)} for <b>${money(p.price)}</b><div class="row" style="margin-top:6px"><button class="pri" data-appr="${p.id}:1" style="min-height:32px">Approve</button><button data-appr="${p.id}:0" style="min-height:32px">Turn down</button></div></div>`).join('');
+  el.querySelectorAll('[data-appr]').forEach(b => b.onclick = () => { const [id, ok] = b.dataset.appr.split(':'); NET.approve(id, ok === '1'); b.closest('.ev').remove(); });
+}
+NET.on('snap', onSnap);
+NET.on('chat', l => { chatLog.push(l); if (chatLog.length > 200) chatLog.shift(); if (!l.sys && l.id !== me.id) toast(`${l.name}: ${l.text}`); else if (l.sys && careerOn) toast(l.text); if (uiOpen && panelKind === 'tablet' && tabletTab === 'crew' && !panelBusy()) refreshPanel(); });
+NET.on('error', m => toast(m, 'bad'));
+NET.on('left', () => { if (!careerOn) return; careerOn = false; playing = false; if (locked) document.exitPointerLock(); closePanel(); crewDrop(); showLobby(); toast('You left the career. It keeps running for anyone still there.'); });
+NET.on('ping', p => { if (p.site !== curSite) return; const s = label('PING · ' + p.name, p.color, 300, 64, 24); s.position.set(p.x, p.y + 0.4, p.z); s.scale.set(0.75, 0.16, 1); scene.add(s); pings.push({ s, until: performance.now() + 6000 }); toast(p.name + ' pinged something', 'warn'); });
+NET.voice.onChange(() => { drawVoice(); });
+
+// ---------- other players: a simple figure with a name tag, smoothed between updates ----------
+const crew = new Map();
+const bodyGeo = new THREE.CapsuleGeometry(0.22, 0.95, 4, 12), headGeo = new THREE.SphereGeometry(0.16, 16, 12), visorGeo = new THREE.BoxGeometry(0.22, 0.07, 0.06);
+function crewMesh(c) {
+  const g = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ color: c.color, roughness: 0.6, metalness: 0.1 });
+  const body = new THREE.Mesh(bodyGeo, new THREE.MeshStandardMaterial({ color: '#2b3442', roughness: 0.8 })); body.position.y = 0.8; g.add(body);
+  const vest = new THREE.Mesh(new THREE.CapsuleGeometry(0.235, 0.45, 4, 12), mat); vest.position.y = 1.05; g.add(vest);
+  const head = new THREE.Mesh(headGeo, new THREE.MeshStandardMaterial({ color: '#d9b99b', roughness: 0.7 })); head.position.y = 1.58; g.add(head);
+  const visor = new THREE.Mesh(visorGeo, new THREE.MeshBasicMaterial({ color: '#0b1220' })); visor.position.set(0, 1.6, -0.14); g.add(visor);
+  const tag = label(c.name, c.color, 300, 64, 28); tag.position.y = 2.05; tag.scale.set(0.75, 0.16, 1); g.add(tag);
+  const talk = label('🔊', '#2fe08a', 64, 64, 34); talk.position.set(0.48, 2.05, 0); talk.scale.set(0.16, 0.16, 1); talk.visible = false; g.add(talk);
+  scene.add(g); return { g, tag, talk, name: c.name, color: c.color, target: new THREE.Vector3(c.x, 0, c.z), yaw: c.yaw };
+}
+NET.on('crew', list => {
+  const seen = new Set();
+  list.forEach(c => { if (c.id === me.id) return; seen.add(c.id);
+    let m = crew.get(c.id); if (m && (m.name !== c.name || m.color !== c.color)) { scene.remove(m.g); m = null; }
+    if (!m) { m = crewMesh(c); crew.set(c.id, m); m.g.position.set(c.x, 0, c.z); }
+    m.target.set(c.x, 0, c.z); m.yaw = c.yaw; m.site = c.site; m.g.visible = careerOn && c.site === curSite; m.talk.visible = NET.voice.isTalking(c.id, false); });
+  crew.forEach((m, id) => { if (!seen.has(id)) { scene.remove(m.g); crew.delete(id); } });
+  proximity();
+});
+function crewDrop() { crew.forEach(m => scene.remove(m.g)); crew.clear(); }
+function crewTick(dt) {
+  crew.forEach(m => { m.g.position.lerp(m.target, Math.min(1, dt * 10)); let d = m.yaw - m.g.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); m.g.rotation.y += d * Math.min(1, dt * 10); });
+}
+// proximity voice: full volume within 3 m, silent past 18 m or at another site
+function proximity() {
+  const I = NET.info(); if (!I) return;
+  if (I.settings.voice !== 'prox') { NET.voice.setGains(new Map()); return; }
+  const g = new Map(); crew.forEach((m, id) => { const d = m.site === curSite ? m.g.position.distanceTo(new THREE.Vector3(P.pos.x, 0, P.pos.z)) : 99; g.set(id, Math.max(0, Math.min(1, 1 - (d - 3) / 15))); });
+  NET.voice.setGains(g);
+}
+let posT = 0;
+function sendPos(dt) {
+  posT += dt; if (posT < 0.1 || !careerOn) return; posT = 0;
+  NET.pos({ x: +P.pos.x.toFixed(2), y: +P.pos.y.toFixed(2), z: +P.pos.z.toFixed(2), yaw: +P.yaw.toFixed(3), pitch: +P.pitch.toFixed(3), site: curSite, tool: handMode, talk: NET.voice.micOn });
+}
+
+// ---------- the career picker (lobby) ----------
+function showLobby() {
+  ['top', 'voice', 'feed', 'cross', 'hint', 'touch', 'approve'].forEach(id => $(id) && ($(id).style.display = 'none'));
+  $('lobby').classList.add('show'); drawRunning.last = null; void drawCareers(); drawRunning();
+}
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 2 ? 'just now' : m < 60 ? m + ' min ago' : m < 48 * 60 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; };
+const troubleName = f => f <= 0.5 ? 'Relaxed' : f >= 2 ? 'Hardcore' : 'Normal';
+async function drawCareers() {
+  const box = $('myCareers'); box.innerHTML = '<p class="sub">Loading your careers…</p>';
+  try {
+    const { careers, max } = await NET.listCareers();
+    box.innerHTML = careers.length ? careers.map(c => `<div class="seat" style="margin-bottom:8px"><div class="av" style="background:#2ee6ff">${c.level}</div><div style="flex:1"><div style="font-weight:800">${esc(c.name)}</div>
+      <div style="font-size:12px;color:var(--mut)">Day ${c.day} · level ${c.level} · ${money(c.companyValue)} · ${c.racks} rack${c.racks === 1 ? "" : "s"} · ${c.customers} customer${c.customers === 1 ? "" : "s"} · ${troubleName(c.failMul)} · saved ${ago(c.savedAt)}${c.crew.length > 1 ? ' · crew: ' + esc(c.crew.slice(-5).join(', ')) : ''}</div></div>
+      ${c.roomId ? `<button class="pri" data-joinroom="${c.roomId}">Rejoin</button>` : `<button class="pri" data-open="${c.id}">Continue</button><button data-del="${c.id}" aria-label="Delete ${esc(c.name)}">Delete</button>`}</div>`).join('')
+      : '<p class="sub">No careers yet. Start one: you get an empty garage, $25,000 and a starter UPS, generator and air handler.</p>';
+    $('newCareer').disabled = careers.length >= max;
+    box.querySelectorAll('[data-open]').forEach(b => b.onclick = () => go(() => NET.open(b.dataset.open)));
+    box.querySelectorAll('[data-joinroom]').forEach(b => b.onclick = () => go(() => NET.join(b.dataset.joinroom)));
+    box.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (b.dataset.sure) { await NET.deleteCareer(b.dataset.del).catch(e => lobbyMsg(e.message)); void drawCareers(); } else { b.dataset.sure = 1; b.textContent = 'Really delete?'; b.className = 'bad'; } });
+  } catch (e) { box.innerHTML = `<p class="sub">Could not load your careers: ${esc(e.message)}</p>`; }
+}
+function drawRunning() {
+  const box = $('runCareers'); const list = NET.running().filter(r => r.hostId !== me.id);
+  const html = list.length ? list.map(r => `<div class="seat" style="margin-bottom:8px"><div class="av" style="background:#ff3fb4">${r.crew.length}</div><div style="flex:1"><div style="font-weight:800">${esc(r.name)}</div><div style="font-size:12px;color:var(--mut)">Host ${esc(r.host)} · day ${r.day} · level ${r.level} · crew: ${esc(r.crew.join(', '))}</div></div>
+    <button class="pri" data-join="${r.roomId}" ${r.crew.length >= r.max ? 'disabled' : ''}>${r.crew.length >= r.max ? 'Full' : 'Join'}</button></div>`).join('') : '<p class="sub">Nobody else is running a career right now. When a family member opens one, it shows here. Friends can also invite you from the launcher.</p>';
+  if (html === drawRunning.last) return; drawRunning.last = html; box.innerHTML = html;   // only redraw when something changed, never under the pointer
+  box.querySelectorAll('[data-join]').forEach(b => b.onclick = () => go(() => NET.join(b.dataset.join)));
+}
+NET.on('rooms', () => { if ($('lobby').classList.contains('show')) drawRunning(); });
+const lobbyMsg = m => { $('lobbyMsg').textContent = m || ''; };
+async function go(fn) { lobbyMsg('Connecting…'); document.querySelectorAll('#lobby button').forEach(b => b.disabled = true);
+  try { await fn(); lobbyMsg(''); } catch (e) { lobbyMsg(e.message || String(e)); }
+  document.querySelectorAll('#lobby button').forEach(b => b.disabled = false); }
+$('newCareer').onclick = () => go(() => NET.create({ name: $('careerName').value.trim(), failMul: +$('diff-sel').value, pro: $('net-sel').value === 'pro',
+  settings: { voice: $('voice-sel').value, spendCap: $('spend-sel').value === 'cap', listed: $('vis-sel').value === 'family' } }));
+$('lobbyAV').onclick = () => NET.av.open();
+
+function endShift() {
+  playing = false; if (locked) document.exitPointerLock();
+  const val = HSx.companyValue(st); const titles = [[0, 'Garage startup'], [100000, 'Colo shop'], [400000, 'Regional host'], [1500000, 'Cloud provider'], [5000000, 'Hyperscaler']];
+  const rank = titles.filter(t => val >= t[0]).pop()[1]; const up = st.upHist.length ? st.upHist.reduce((a, b) => a + b, 0) / st.upHist.length * 100 : 0;
+  openPanel('end', null, `<h2>${NET.isHost() ? 'Career saved' : 'Shift summary'}</h2><p class="sub">Company value <b style="font-size:22px;color:var(--cy)">${money(val)}</b> · rank <span class="tag ok">${rank}</span> · level ${st.level} · ${HSx.SITES.filter(x => st.sites[x.id].open).length} site(s) · ${st.customers.length} customers · uptime ${up.toFixed(1)}% today · average PUE ${HSx.avgPue(st).toFixed(2)}</p>
+  <p class="sub">${NET.isHost() ? 'Saved. Only you can reopen this career; your crew joins when you invite them.' : 'The host keeps the save. You can rejoin while the career is running.'} The launcher ranks careers by company value and by the best-run score (uptime and PUE). While nobody is playing, the business earns capped idle pay (up to 8 hours at a reduced rate) and a few things may break.</p><div class="row"><button class="pri" id="again">Leave to the lobby</button><button id="keepPlaying">Keep playing</button></div>`);
+  $('again').onclick = () => { closePanel(); careerOn = false; crewDrop(); void NET.leave(); showLobby(); };
+  $('keepPlaying').onclick = () => { closePanel(); playing = true; };
+  if (NET.isHost()) NET.save();
+}
+
+// ---------- loop ----------
+let acc = 0, last = performance.now(), slow = 0, wallT = 0;
+const fwd = new THREE.Vector3(), right = new THREE.Vector3();
+function step(dt, t) {
+  if (playing && st) {
+    if (!uiOpen) {
+      const run = keys['shift'] ? 6 : 3.6;
+      let mx = (keys['d'] ? 1 : 0) - (keys['a'] ? 1 : 0) + stickV.x, mz = (keys['w'] ? 1 : 0) - (keys['s'] ? 1 : 0) - stickV.y;
+      if (keys['arrowleft']) P.yaw += dt * 2; if (keys['arrowright']) P.yaw -= dt * 2; if (keys['arrowup']) mz += 1; if (keys['arrowdown']) mz -= 1;
+      fwd.set(-Math.sin(P.yaw), 0, -Math.cos(P.yaw)); right.set(Math.cos(P.yaw), 0, -Math.sin(P.yaw));
+      const mv = fwd.multiplyScalar(mz).add(right.multiplyScalar(mx)); if (mv.lengthSq() > 1) mv.normalize();
+      P.pos.addScaledVector(mv, run * dt); const c = { x: P.pos.x, z: P.pos.z }; collide(c); P.pos.x = c.x; P.pos.z = c.z;
+    }
+    sendPos(dt); crewTick(dt);
+    slow += dt; if (slow > 0.25) { slow = 0; syncScene(); hud(); if (view === 1 && Math.random() < 0.2) applyView(); panelTick += 0.25; if (uiOpen && panelKind !== 'end' && panelTick >= 1 && !panelBusy()) { panelTick = 0; refreshPanel(); } }
+    wallT += dt; if (wallT > 1) { wallT = 0; drawWall(); drawVoice(); proximity(); }
+    Object.values(world.infra).forEach(w => { if (w.g.userData.fan) w.g.userData.fan.rotation.y += dt * 9; });
+    if (view === 2) world.cables.forEach(c => c.balls.forEach(b => { b.userData.u = (b.userData.u + dt * 0.18 * (reduce.matches ? 0.3 : 1)) % 1; b.position.copy(c.path.getPointAt(b.userData.u)); }));
+    const pulse = 0.5 + 0.5 * Math.sin(t / 180);
+    Object.values(world.cores).forEach(g => g.userData.warn.material.opacity = pulse);
+    if (dark) roomLights.forEach((p, i) => { p.color.set('#ff2a2a'); p.intensity = i % 3 ? 0 : 9 + 6 * Math.sin(t / 250); });
+    for (let i = pings.length - 1; i >= 0; i--) if (t > pings[i].until) { scene.remove(pings[i].s); pings.splice(i, 1); }
+    updateLook();
+  } else { P.yaw += dt * 0.06; }
+  camera.position.copy(P.pos); camera.rotation.set(0, 0, 0); camera.rotateY(P.yaw); camera.rotateX(P.pitch);
+  fxTick(dt, t); fxRender();
+}
+let dark = false;
+function blackout(on) { dark = on; if (!on) { roomLights.forEach(p => { p.color.set('#fff6ea'); }); applySiteLook(); } toast(on ? 'Grid down: red emergency lights. UPS batteries are carrying the racks until the generators start.' : 'Grid restored', on ? 'bad' : 'good'); }
+function frame(t) { const dt = Math.min(0.05, (t - last) / 1000); last = t; step(dt, t); if (!window.__noLoop) requestAnimationFrame(frame); }
+function hud() {
+  $('sMoney').textContent = money(st.money); $('sInc').textContent = (st.lastNet >= 0 ? '+' : '') + money((st.lastNet || 0) * 60) + '/min net';
+  if (!careerOn) return;
+  $('sLvl').textContent = 'Level ' + st.level + ' · ' + Math.floor(st.sp || 0).toLocaleString() + ' XP'; const lo = HSx.LEVEL_XP[st.level], hi = HSx.LEVEL_XP[st.level + 1] || lo + 1; $('sXp').style.width = Math.min(100, (st.xp - lo) / (hi - lo) * 100) + '%';
+  $('sRep').textContent = st.rep.toFixed(0);
+  const S = st.sites[curSite]; const upsKw = st.infra.filter(x => x.site === curSite && x.kind === 'ups' && !x.broken).reduce((a, u) => a + HSx.cat(u.model).kw, 0);
+  let heat = 0, cool = 0; st.infra.filter(x => x.site === curSite && x.kind === 'cool').forEach(x => { heat += x.heat || 0; cool += x.cap || 0; });
+  $('sPow').textContent = `${S.grid.up ? '' : '⚠ '}${(S.load || 0).toFixed(1)}/${upsKw} kW`; $('sPowM').style.width = pct(S.load, upsKw) + '%'; $('sPowM').style.background = !S.grid.up || (S.load || 0) > upsKw * 0.85 ? '#ff5767' : '#ffb020';
+  $('sCool').textContent = `PUE ${(S.pue || 0).toFixed(2)}`; $('sCoolM').style.width = pct(heat, cool) + '%'; $('sCoolM').style.background = heat > cool ? '#ff5767' : '#7fd3ff';
+  const d = Math.floor(st.t / HSx.DAY), hr = Math.floor(HSx.hourOf(st)); $('sClock').textContent = `Day ${d + 1} · ${String(hr).padStart(2, '0')}:00`; const W = weather(); $('sSite').textContent = `${siteName(curSite)} · ${HSx.season(st).name} ${W.icon}`; $('sSite').title = W.name + ' · ' + HSx.touName(st);
+  const nT = (st.tickets || []).filter(t => !t.closed).length; $('bPager').textContent = nT ? `PAGER ${nT}` : 'PAGER'; $('bPager').className = 'pill' + (nT ? ' off' : '');
+}
+// lobby backdrop: a busy, well-run warehouse
+st = HSx.create({}); st.freeUnlock = true; st.money = 1e7; st.level = 6; st.sites.warehouse.open = true; st.sites.warehouse.isp = [{ prov: 'summit', gbps: 10, up: true, left: 0 }]; st.sites.warehouse.gear.agg1 = true; st.zones.WA = st.zones.WB = true; st.contain.WA = true; curSite = 'warehouse';
+{ const u = HSx.buyInfra(st, 'ups2', 0, 'warehouse'), u2 = HSx.buyInfra(st, 'ups2', 1, 'warehouse'), g = HSx.buyInfra(st, 'gen2', 2, 'warehouse'), a = HSx.buyInfra(st, 'air2', 0, 'warehouse'), a2 = HSx.buyInfra(st, 'air2', 1, 'warehouse');
+  HSx.buyFirewall(st, 'fw2', 'warehouse'); HSx.buyFirewall(st, 'fw2', 'warehouse');
+  HSx.signCustomer(st, 'c1', 'warehouse');
+  [['WA', 0], ['WA', 1], ['WA', 2], ['WA', 3], ['WA', 4], ['WB', 0], ['WB', 1], ['WB', 2], ['WB', 3]].forEach(([z, s2], k) => { const r = HSx.buyRack(st, z, s2); wireRack(r, u, u2, k % 2 ? a : a2, true, k % 3 ? 'mmf' : 'cat6', 'tor2'); r.blanks = true; fill(r, Array(8).fill(0).map((_, i) => ['web2', 'db1', 'web1', 'sto1'][(i + k) % 4])); });
+  HSx.tick(st); }
+applySiteLook(); syncScene(); drawWall(); P.pos.set(2.4, 1.75, -3.3); P.yaw = 1.2; P.pitch = -0.08;
+function fillAll() { st.freeUnlock = true; st.money = 1e7; st.level = 12; st.rep = 100; curSite = 'hall'; Object.assign(st.sites.hall, { open: true, isp: [{ prov: 'backbone', gbps: 400, up: true, left: 0 }, { prov: 'summit', gbps: 100, up: true, left: 0 }], gear: { agg1: true, spine1: true, spine2: true } }); ['HA', 'HB', 'HC'].forEach(z => { st.zones[z] = true; st.contain[z] = true; }); resetWorld();
+  const u = HSx.buyInfra(st, 'ups2', 0, 'hall'), u2 = HSx.buyInfra(st, 'ups2', 1, 'hall'), u3 = HSx.buyInfra(st, 'ups2', 2, 'hall'), g = HSx.buyInfra(st, 'gen3', 3, 'hall'), a = HSx.buyInfra(st, 'liq1', 0, 'hall'), a2 = HSx.buyInfra(st, 'row1', 1, 'hall'), a3 = HSx.buyInfra(st, 'air2', 2, 'hall');
+  HSx.CATALOG.ups2.kw = 9999; [a, a2, a3].forEach(x => HSx.CATALOG[x.model].kw = 9999);
+  HSx.buyFirewall(st, 'fw3', 'hall'); HSx.buyFirewall(st, 'fw3', 'hall');
+  ['c6', 'c7', 'c8'].forEach(c => st.leads.includes(c) && HSx.signCustomer(st, c, 'hall'));
+  ['HA', 'HB', 'HC'].forEach((z, zi) => { for (let s2 = 0; s2 < 6; s2++) { const r = HSx.buyRack(st, z, s2, 'rack2'); wireRack(r, [u, u2, u3][(s2 + zi) % 3], [u2, u3, u][(s2 + zi) % 3], [a, a2, a3][zi], true, 'smf', 'tor2');
+    fill(r, Array(8).fill(0).map((_, i) => ['web2', 'db1', 'gpu2', 'sto1', 'web1'][(i + s2 + zi) % 5])); r.bays.forEach(d => d && !d.assign && HSx.cat(d.model).app === 'G' && HSx.assign(st, d.id, 'agent')); } });
+  HSx.tick(st); applySiteLook(); syncScene(); drawWall(); }
+function aimAt(pt, normal, dist) { const eye = pt.clone().add(normal.clone().multiplyScalar(dist || 0.6)); P.pos.copy(eye); const d = pt.clone().sub(eye); P.yaw = Math.atan2(-d.x, -d.z); P.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z)); }
+const aimTor = (rid, i) => { const r = HSx.rack(st, rid); const n = r.tor.ports.length; const [a, b, c, d] = torRect(i, n); aimAt(rackPoint(r, [-0.25 + (a + c) / 2 * 0.5, TOR_Y - U / 2 + (b + d) / 2 * U, RACK_D / 2 - 0.075]), new THREE.Vector3(0, 0, r.face)); };
+const aimCore = (id, port) => aimAt(corePortPoint(id, port), new THREE.Vector3(0, 0, 1), 0.7);
+window.__hs = { net: NET, onSnap, world, aimTor, aimCore, fillAll, renderer, scene, camera, get st() { return st; }, openTablet, openRack, openInfra, P, use, step, setLook: (y, p) => { P.yaw = y; P.pitch = p; }, get look() { return { hit: lookHit, port: lookPort }; }, get mode() { return cableMode; } };
+void drawCareers(); drawRunning();
+requestAnimationFrame(frame);
+}

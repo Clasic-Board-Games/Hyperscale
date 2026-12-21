@@ -588,14 +588,14 @@ function use() {
     if (HSx.cable(st, m.rack, 'cool', h.id)) toast(`Cooling line run: ${HSx.rack(st, m.rack).label} → ${h.id}`, 'good'); else toast('Could not plug in there', 'bad');
     done(); return;
   }
-  if (h.kind === 'rack' || h.kind === 'server' || h.kind === 'srvback' || h.kind === 'swslot' || h.kind === 'gear') openRack(h.rack || h.id);
+  if (h.kind === 'rack' || h.kind === 'server' || h.kind === 'srvback' || h.kind === 'swslot' || h.kind === 'gear') openRack(h.rack || h.id, h.rack && (h.kind === 'server' || h.kind === 'srvback') ? 'dev:' + h.id : h.rack && h.kind === 'gear' ? 'gear:' + h.id : h.kind === 'swslot' && h.sw ? 'sw' + h.sw : null);
   else if (h.kind === 'jack') { const d = HSx.device(st, h.id), r = HSx.rack(st, h.rack); if (!d || !r) return;
     if ((d.links || [])[h.jack]) { HSx.unpatchJack(st, d.id, h.jack); toast(`Jack ${h.jack + 1} unplugged`); syncScene(); }
     else if (r.tor || r.torB) { cableMode = { type: 'patch', rack: r.id, dev: d.id, jack: h.jack, ctype: null }; showMode(); } else toast('Install a ToR switch in this rack first', 'warn'); }
   else if (h.kind === 'mjack') { const d = HSx.device(st, h.id), r = HSx.rack(st, h.rack); if (!d || !r) return;
     if (d.mg != null) { HSx.unpatchMgmt(st, d.id); toast('Management cable unplugged'); syncScene(); } else if (r.mgmt) { cableMode = { type: 'mpatch', rack: r.id, dev: d.id }; showMode(); } else toast('Install a management switch in this rack first', 'warn'); }
   else if (h.kind === 'sw') { const r = HSx.rack(st, h.rack), T = r[swKey(h.sw)];
-    if (lookSw && lookSw.up && h.sw !== 'M' && !T.up[lookSw.i]) { cableMode = { rack: r.id, type: 'net', sw: h.sw, ctype: HSx.cat(T.model).gbps > 10 ? 'mmf' : 'cat6', up: lookSw.i }; showMode(); } else openRack(r.id); }
+    if (lookSw && lookSw.up && h.sw !== 'M' && !T.up[lookSw.i]) { cableMode = { rack: r.id, type: 'net', sw: h.sw, ctype: HSx.cat(T.model).gbps > 10 ? 'mmf' : 'cat6', up: lookSw.i }; showMode(); } else openRack(r.id, 'sw' + h.sw); }
   else if (h.kind === 'slot' && readyKit()) { const r = HSx.placeKit(st, readyKit().id, h.zone, h.slot); if (r) { toast('Kit unpacked into ' + r.label + '. Servers come pre-patched. Clip on a tap box, run cooling and uplinks, then set the servers up.', 'good'); syncScene(); } }
   else if (h.kind === 'slot') { const r = HSx.buyRack(st, h.zone, h.slot, 'rack1'); if (r) { toast('Rack ' + r.label + ' placed facing the cold aisle. Open it to add switches and servers.', 'good'); syncScene(); } else toast('Not enough money', 'bad'); }
   else if (h.kind === 'floor') { const z = zoneOf(h.zone), p = HSx.floorPrice(st, z.id); approve(p, z.name + ' floor', () => { if (HSx.buyFloor(st, z.id)) { toast(`${z.name} now has ${HSx.zoneSlots(st, z.id)} rack slots`, 'good'); syncScene(); } else toast('Not enough money', 'bad'); }); }
@@ -609,7 +609,7 @@ function use() {
     else openTablet('power'); }
   else if (h.kind === 'tank') { if (S.truck) toast('The fuel truck is already on its way', 'warn'); else if ((S.tank || 0) > 0.95) toast('The tank is full'); else approve(HSx.fuelPrice(st, curSite), 'a fuel delivery', () => { if (HSx.orderFuel(st, curSite)) { toast('Fuel truck ordered', 'good'); syncScene(); } else toast('Not enough money', 'bad'); }); }
   else if (h.kind === 'bus') openTablet('power');
-  else if (h.kind === 'tap') { const r = HSx.rack(st, h.rack), t = r && (r.taps || {})[h.side]; if (t && t.trip) { HSx.resetTap(st, r.id, h.side); toast(`Tap box ${h.side} reset`, 'good'); syncScene(); } else if (r) openRack(r.id); }
+  else if (h.kind === 'tap') { const r = HSx.rack(st, h.rack), t = r && (r.taps || {})[h.side]; if (t && t.trip) { HSx.resetTap(st, r.id, h.side); toast(`Tap box ${h.side} reset`, 'good'); syncScene(); } else if (r) openRack(r.id, 'power'); }
   else if (h.kind === 'bench') openTablet('parts');
   else if (h.kind === 'tote') { if (HSx.stockOrder(st, h.id)) { toast('Parts carried to the spares shelves', 'good'); syncScene(); } else toast('The shelves are full. Build another shelf at the workbench or sell some spares.', 'warn'); }
   else if (h.kind === 'mgmtcore') openTablet('remote');
@@ -631,16 +631,16 @@ function showMode() {
 
 // ---------- panels ----------
 let panelKind = null, panelArg = null, panelTick = 0, panelHover = false, panelTouch = 0;
-const openBays = new Set(), closedBays = new Set();
+const openBays = new Set(), closedBays = new Set(); const rackSel = {};
 $('panel').addEventListener('pointerenter', () => panelHover = true); $('panel').addEventListener('pointerleave', () => panelHover = false);
 $('panel').addEventListener('pointerdown', () => panelTouch = performance.now(), true);
 const panelBusy = () => panelHover || performance.now() - panelTouch < 2500 || /SELECT|INPUT/.test((document.activeElement || {}).tagName || '') || (panelKind === 'tablet' && /shop|network/.test(panelArg || tabletTab));
 function openPanel(kind, arg, html) { panelKind = kind; panelArg = arg; uiOpen = true; if (locked) document.exitPointerLock(); $('panelBody').innerHTML = html; $('panelBody').scrollTop = 0; $('panel').classList.add('show'); bindPanel(); }
-function closePanel() { const was = uiOpen, srv = panelKind === 'server'; $('panel').classList.remove('show'); $('panel').classList.remove('side'); uiOpen = false; panelKind = null;
+function closePanel() { const was = uiOpen, srv = panelKind === 'server'; $('panel').classList.remove('show'); $('panel').classList.remove('side'); $('panel').classList.remove('wide'); uiOpen = false; panelKind = null;
   if (srv) { pulledDev = null; if (srvBack) { P.pos.copy(srvBack.pos); P.yaw = srvBack.yaw; P.pitch = srvBack.pitch; srvBack = null; } syncScene(); }
   if (was) relockSoon(); }
 $('panel').addEventListener('click', e => { if (e.target.id === 'panel') closePanel(); });
-function refreshPanel() { if (!uiOpen) return; const sc = $('panelBody').scrollTop; const map = { rack: rackHTML, infra: infraHTML, core: coreHTML, tablet: tabletHTML, server: serverHTML }; if (map[panelKind]) { $('panelBody').innerHTML = map[panelKind](panelArg); bindPanel(); $('panelBody').scrollTop = sc; } }
+function refreshPanel() { if (!uiOpen) return; const sc = $('panelBody').scrollTop, rp0 = $('panelBody').querySelector('.rkpane'), rs = rp0 ? rp0.scrollTop : 0; const map = { rack: rackHTML, infra: infraHTML, core: coreHTML, tablet: tabletHTML, server: serverHTML }; if (map[panelKind]) { $('panelBody').innerHTML = map[panelKind](panelArg); bindPanel(); $('panelBody').scrollTop = sc; const rp1 = $('panelBody').querySelector('.rkpane'); if (rp1) rp1.scrollTop = rs; } }
 function act(fn) { return () => { fn(); syncScene(); refreshPanel(); }; }
 const shapeSVG = (t) => { const A = HSx.APPS[t]; const p = { hexagon: '<polygon points="7,0 13,3.5 13,10.5 7,14 1,10.5 1,3.5"/>', circle: '<circle cx="7" cy="7" r="6"/>', triangle: '<polygon points="7,1 13,13 1,13"/>', square: '<rect x="1" y="1" width="12" height="12"/>' }[A.shape]; return `<svg class="shape" viewBox="0 0 14 14" aria-hidden="true" fill="${A.color}">${p}</svg>`; };
 function targetsFor(type) { const out = [['idle', 'Idle · rents on spot market']]; st.customers.forEach(cu => cu.apps.forEach((a, i) => { if (a.type === type) out.push([cu.id + ':' + i, `${cu.name} · app ${i} (${HSx.APPS[a.type].name})`]); })); if (type === 'G') out.push(['agent', 'Agent Ops (AI products)']); return out; }
@@ -664,7 +664,7 @@ function rackHTML(rid) {
   const uSpan = (i, n) => 'U' + (i + 1) + (n > 1 ? ' to U' + (i + n) : '');
   const moveRow = (id, model, at) => { const n = HSx.uOf(model), opts = []; for (let j = 0; j + n <= HSx.RACK_U; j++) if (j !== at && HSx.fitsAt(r, j, n, id)) opts.push(j);
     return `<div class="row" style="margin-top:6px"><b>Position</b> <span class="tag">${uSpan(at, n)}</span>${opts.length ? `<label class="tag" for="mv${id}">Move to</label><select id="mv${id}">${opts.map(j => `<option value="${j + 1}">${uSpan(j, n)}</option>`).join('')}</select><button data-move="${id}" ${sbtn}>Move</button>` : '<span style="color:var(--mut);font-size:12px">no other free space this size</span>'}</div>`; };
-  const bays = r.bays.map((d, i) => {
+  const bayList = r.bays.map((d, i) => {
     if (!d) return '';
     const c = HSx.cat(d.model), sp = HSx.spec(d); const cur = d.assign ? (d.assign === 'agent' ? 'agent' : d.assign.cust + ':' + d.assign.app) : 'idle';
     const cu = d.assign && d.assign !== 'agent' ? st.customers.find(x => x.id === d.assign.cust) : null;
@@ -687,7 +687,7 @@ function rackHTML(rid) {
       <div style="padding:8px 4px 2px 22px"><div><b>Parts</b> ${parts} <button class="pri" data-pull="${d.id}" ${sbtn}>Slide out for upgrades</button></div>${moveRow(d.id, d.model, i)}
       <div style="margin-top:6px"><b>Power</b> ${d.psu === 2 ? '<span class="tag ok">Dual PSU: survives losing strip A or B</span>' : `<span class="tag op">Single PSU on strip A</span> <button data-psu="${d.id}" ${sbtn}>Add second PSU ${money(HSx.PSU_PRICE)}</button>`} <button data-sop="${d.id}:${d.off ? 'on' : 'off'}" ${sbtn}>Power ${d.off ? 'on' : 'off'}</button> ${!d.broken && !d.hung && d.setup !== false ? `<button data-sop="${d.id}:reboot" ${sbtn}>Reboot</button>` : ''}</div>
       <div style="margin-top:6px"><b>Network on the back</b> <span style="color:var(--mut);font-size:12px">${HSx.nicGbps(d)}G card · needs ${need.toFixed(1)}G for full speed${nf < 1 && net.up ? ' · ' + red('throttled to ' + Math.round(nf * 100) + '%: faster card, cable or switch') : ''}</span>${jacks}${mg}</div>${vms}</div></details>`;
-  }).join('');
+  });
   const sideCard = (k, i) => { const f = r.feeds[i], u = f && HSx.infra(st, f), t = (r.taps || {})[k], bus = st.bus[r.zone + ':' + k], upsS = st.infra.filter(x => x.site === r.site && x.kind === 'ups' && (x.side || 'A') === k);
     const sizes = (sel) => HSx.TAPS.map((T, n) => `<option value="${n}" ${n === sel ? 'selected' : ''}>${T.a} A · ${T.kw} kW · ${money(T.p)}</option>`).join('');
     if (u) return `<p>Strip ${k} ${k === 'A' ? '(red)' : '(blue)'}: tap box ${t ? HSx.TAPS[t.t].a + ' A (' + HSx.TAPS[t.t].kw + ' kW)' : ''} on busway ${k} from <b>${u.id}</b> ${t && t.trip ? red('TRIPPED') + ` <button class="warn" data-tapreset="${k}" ${sbtn}>Reset</button>` : HSx.feedLive(st, r, i) ? grn('live') : red('down')} <button data-untap="${k}" ${sbtn}>Unplug</button><br><label class="tag" for="tap${k}">Resize</label><select id="tap${k}">${sizes(t ? t.t : 0)}</select><button data-tapsize="${k}" ${sbtn}>Swap tap box</button></p>`;
@@ -705,30 +705,44 @@ function rackHTML(rid) {
   // what sits at every U, top to bottom, like the label on a real rack door
   const umap = HSx.uMap(r), nameOf = {}; r.bays.forEach(d => { if (d) nameOf[d.id] = [HSx.cat(d.model).name, HSx.APPS[HSx.cat(d.model).app].color]; }); (r.gear || []).forEach(x => { nameOf[x.id] = [HSx.cat(x.model).name, HSx.cat(x.model).kind === 'firewall' ? '#ff8a5c' : '#ffd166']; });
   const topU = { 42: r.tor ? ['ToR A', '#8fb4ff'] : null, 41: ['Cable manager', '#6b7686'], 40: r.torB ? ['ToR B', '#8fb4ff'] : null, 39: r.mgmt ? ['Management', '#b88cff'] : null };
-  let elev = ''; for (let u = 42; u >= 1; u--) { const id = u <= HSx.RACK_U ? umap[u - 1] : null, top = u > HSx.RACK_U ? topU[u] : null, first = id && (u === HSx.RACK_U || umap[u] !== id), nm = id ? nameOf[id] : top;
-    elev += `<i style="color:var(--mut);text-align:right;font-style:normal">${u}</i><i style="font-style:normal;white-space:nowrap;overflow:hidden;${nm ? `background:${nm[1]}22;border-left:3px solid ${nm[1]};padding-left:5px` : u > HSx.RACK_U ? 'border:1px dashed #2a3545;color:#56637a;padding-left:5px' : 'border-left:3px solid #223044;padding-left:5px;color:#56637a'}">${top ? top[0] : id ? (first ? esc(nm[0]) : '') : u > HSx.RACK_U ? 'switch space' : ''}</i>`; }
+  // the rack door on the left: every device is a button as tall as its rack units; tap one to see only that device
+  const devBad = d => d.broken || d.hung ? 2 : d.setup === false || d.buildLeft > 0 || !((d.links || []).some(Boolean) || d.legacyNet) || d.off ? 1 : 0;
+  const keys = ['power', 'cool', 'air', 'add', 'swA', 'swB', 'swM'].concat(r.bays.filter(Boolean).map(d => 'dev:' + d.id), (r.gear || []).map(x => 'gear:' + x.id));
+  let sel = rackSel[rid]; if (!keys.includes(sel)) { const devs = r.bays.filter(Boolean), worst = devs.slice().sort((a, b) => devBad(b) - devBad(a))[0]; sel = !r.tor ? 'swA' : worst ? 'dev:' + worst.id : 'add'; rackSel[rid] = sel; }
+  const UH = 15, ebtn = (key, n, label, col, state, dashed) => `<button data-rsel="${key}" aria-pressed="${sel === key}" title="${esc(label)}" style="height:${n * UH - 2}px;min-height:0;margin:0 0 2px;padding:0 6px;border-radius:3px;font:600 10px/1 Inter;text-align:left;white-space:nowrap;overflow:hidden;display:flex;align-items:center;gap:5px;color:${dashed ? '#8fa3bd' : '#eaf4ff'};background:${dashed ? 'transparent' : col + '33'};border:1px ${dashed ? 'dashed #33455e' : 'solid ' + col};${sel === key ? 'outline:2px solid var(--cy);outline-offset:1px;' : ''}">${state ? `<span style="flex:0 0 7px;height:7px;border-radius:50%;background:${state === 2 ? '#ff5767' : '#ffb020'}"></span>` : ''}${esc(label)}</button>`;
+  let elev = ebtn('swA', 1, r.tor ? 'ToR A' : 'Add ToR A', '#8fb4ff', r.tor && r.tor.broken ? 2 : 0, !r.tor) + `<div style="height:${UH - 2}px;margin-bottom:2px;border-radius:3px;background:#6b768633;border:1px solid #6b7686;font:600 10px/${UH - 4}px Inter;padding:0 6px;color:#b9c4d4">Cable manager</div>` + ebtn('swB', 1, r.torB ? 'ToR B' : 'Add ToR B (backup)', '#8fb4ff', r.torB && r.torB.broken ? 2 : 0, !r.torB) + ebtn('swM', 1, r.mgmt ? 'Management' : 'Add management switch', '#b88cff', 0, !r.mgmt);
+  for (let u = HSx.RACK_U; u >= 1;) { const id = umap[u - 1]; let n = 1; while (u - n >= 1 && umap[u - n - 1] === id) n++;
+    if (!id) elev += ebtn('add', n, n + 'U free' + (n > 1 ? ' · tap to add here' : ''), '', 0, true);
+    else { const d = r.bays.find(x => x && x.id === id), g = (r.gear || []).find(x => x.id === id), fw = g && st.fws.find(q => q.id === id); elev += ebtn((d ? 'dev:' : 'gear:') + id, n, nameOf[id][0], nameOf[id][1], d ? devBad(d) : (fw ? fw.broken : g.broken) ? 2 : 0); }
+    u -= n; }
   const fwHere = st.fws.filter(f => f.site === r.site), fwLoose = fwHere.filter(f => !f.rack);
-  const gearRows = (r.gear || []).map(x => { const c = HSx.cat(x.model), fw = c.kind === 'firewall' ? st.fws.find(f => f.id === x.id) : null, bad = fw ? fw.broken : x.broken;
-    return `<details class="bay" style="display:block"><summary style="display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none"><span class="dot" style="background:${bad ? '#ff5767' : '#2fe08a'}"></span><div style="flex:1"><b>${uSpan(x.u - 1, HSx.uOf(x.model))} · ${esc(c.name)}</b> <span style="color:var(--mut)">${fw ? (c.watts + ' W · ' + (HSx.fwPowered(st, fw) ? 'powered by this rack' : red('no power'))) : `holds up to ${c.kw} kW for about ${Math.round(c.batt / 60)} min · charge ${Math.round(x.charge * 100)}%${r.hold ? ' · ' + amb('holding the rack now') : ''}`}</span></div>${bad ? `<button class="warn" data-repair="${x.id}">Repair ${money(HSx.repairCost(x.model))}</button>` : ''}${fw ? '' : `<button data-sell="${x.id}" ${sbtn}>Sell ${money(HSx.sellValue(st, x))}</button>`}</summary><div style="padding:4px 4px 2px 22px">${moveRow(x.id, x.model, x.u - 1)}</div></details>`; }).join('');
-  const addCard = `<div class="card" style="margin-bottom:12px"><div style="display:grid;grid-template-columns:170px 1fr;gap:14px"><div style="display:grid;grid-template-columns:20px 1fr;gap:1px 5px;font-size:9.5px;line-height:11px">${elev}</div>
-    <div><h3 style="margin-top:0">Add to this rack <span class="tag ${empty ? 'ok' : 'no'}">${HSx.usedU(r) + 4} of 42U used · ${empty}U free</span></h3><p>Every device takes the rack units it really is, and stacks into the lowest free space that fits. Open a device below to move it. Power (tap box), cooling and free switch ports decide how much of a full rack can run.</p>
+  const gearHtml = {}; (r.gear || []).forEach(x => { gearHtml[x.id] = (() => { const c = HSx.cat(x.model), fw = c.kind === 'firewall' ? st.fws.find(f => f.id === x.id) : null, bad = fw ? fw.broken : x.broken;
+    return `<details class="bay" style="display:block"><summary style="display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none"><span class="dot" style="background:${bad ? '#ff5767' : '#2fe08a'}"></span><div style="flex:1"><b>${uSpan(x.u - 1, HSx.uOf(x.model))} · ${esc(c.name)}</b> <span style="color:var(--mut)">${fw ? (c.watts + ' W · ' + (HSx.fwPowered(st, fw) ? 'powered by this rack' : red('no power'))) : `holds up to ${c.kw} kW for about ${Math.round(c.batt / 60)} min · charge ${Math.round(x.charge * 100)}%${r.hold ? ' · ' + amb('holding the rack now') : ''}`}</span></div>${bad ? `<button class="warn" data-repair="${x.id}">Repair ${money(HSx.repairCost(x.model))}</button>` : ''}${fw ? '' : `<button data-sell="${x.id}" ${sbtn}>Sell ${money(HSx.sellValue(st, x))}</button>`}</summary><div style="padding:4px 4px 2px 22px">${moveRow(x.id, x.model, x.u - 1)}</div></details>`; })(); });
+  const addCard = `<div><h3 style="margin-top:0">Add to this rack <span class="tag ${empty ? 'ok' : 'no'}">${HSx.usedU(r) + 4} of 42U used · ${empty}U free</span></h3><p>Every device takes the rack units it really is, and stacks into the lowest free space that fits. Tap a device on the rack to move it. Power (tap box), cooling and free switch ports decide how much of a full rack can run.</p>
       <div class="row"><label class="tag" for="bmNew">Server</label><select id="bmNew">${models.map(m => `<option value="${m}" ${HSx.uOf(m) > empty || HSx.freeU(r, HSx.uOf(m)) < 0 ? 'disabled' : ''}>${esc(HSx.cat(m).name)}</option>`).join('')}</select>
       <button class="pri" data-buy title="Arrives ready, dual PSU">Prebuilt</button><button data-self title="Cheaper, single PSU, assembled in ${HSx.BUILD_SECS} s">Build it</button></div>
       <div class="row" style="margin-top:8px">${HSx.unlocked(st, 'rups1') ? `<button data-rups ${HSx.freeU(r, 2) >= 0 && HSx.rackUps(r).length < 2 && st.money >= HSx.cat('rups1').price ? '' : 'disabled'} title="Holds this rack for a few minutes if its feeds drop">Rack UPS 2U ${money(HSx.cat('rups1').price)}</button>` : `<span class="tag">Rack UPS: level ${HSx.cat('rups1').lvl}</span>`}
       ${fwLoose.map(f => `<button data-fwmount="${f.id}" ${HSx.freeU(r, HSx.uOf(f.model)) >= 0 ? '' : 'disabled'}>Mount ${esc(HSx.cat(f.model).name.split(' ').slice(0, 2).join(' '))} here (${HSx.uOf(f.model)}U)</button>`).join('')}
       ${fwHere.length < 2 ? ['fw1', 'fw2', 'fw3'].filter(m => HSx.unlocked(st, m)).map(m => `<button data-fwrack="${m}" ${HSx.freeU(r, HSx.uOf(m)) >= 0 && st.money >= HSx.cat(m).price ? '' : 'disabled'}>Firewall ${HSx.cat(m).gbps}G ${HSx.uOf(m)}U ${money(HSx.cat(m).price)}</button>`).join('') : ''}
-      <button data-compact ${sbtn}>Close the gaps</button></div></div></div></div>`;
-  return `<button class="close" data-close>Close</button><h2>Rack ${esc(r.label)}</h2><p class="sub">${s ? '<span class="tag no">' + esc(s) + '</span>' : '<span class="tag ok">Online</span>'} · ${(HSx.rackWatts(r) / 1000).toFixed(2)} kW draw · ${heat.toFixed(2)} kW heat · ${r.temp.toFixed(1)}°C · uplink ${(r.gbps || 0).toFixed(2)}/${r.link || 0} Gbps · failover: ${st.failover === 'share' ? 'load sharing' : 'backup on standby'}</p>
-  <div class="grid" style="margin-bottom:12px">
-   <div class="card"><h3>Power · overhead busway and tap boxes</h3>${sideCard('A', 0)}${sideCard('B', 1)}</div>
-   <div class="card"><h3>Cooling</h3><p>${cool ? `<b>${cool.id}</b> ${esc(cc.cls)} · sheds up to ${cc.dens} kW per rack ${heat > cc.dens ? red('· this rack is too dense') : ''}${!cool.pipe ? ' ' + red('· that cooler has no pipes to the yard loop') : ''} <button data-unplug="cool:${cool.id}">Unplug</button>` : 'Not connected'}</p>${!cool ? '<button class="pri" data-run="cool">Run cooling line</button>' : ''}</div>
-   <div class="card"><h3>Airflow</h3><p>${wrong ? red('Front faces the hot aisle: +40% heat.') : grn('Front faces the cold aisle.')} ${r.blanks ? 'Blanking panels fitted.' : empty && empty < HSx.RACK_U ? amb(`${empty}U open leaks hot air (+${Math.round(40 * empty / HSx.RACK_U)}% heat).`) : ''} ${st.contain[r.zone] ? 'Aisle contained (-23% heat).' : ''}</p>
-     <button data-turn>Turn rack around ${money(100)}</button> ${!r.blanks ? `<button data-blanks>Fit blanking panels ${money(HSx.BLANK_PRICE)}</button>` : ''}</div>
-  </div>
-  <div class="row" style="margin-bottom:8px"><h3 style="margin:0;flex:1">Rack units</h3>${newN ? `<button class="pri" data-setupall>Set up ${newN} new server${newN > 1 ? 's' : ''}</button>` : ''}<button data-auto>Auto-route idle servers to customers</button></div>${addCard}<div class="bays" style="margin-bottom:14px">${gearRows}${bays}</div>
-  <div class="row" style="margin-bottom:8px"><h3 style="margin:0;flex:1">Switches at the top of the rack · ports face the back</h3><button data-patchall>Patch every server (A, B and management)</button></div>
-  <p class="sub" style="margin:0 0 8px">Every cable is at the back. Even jacks go to ToR A, odd jacks to ToR B, or plug any jack into any port by hand: walk behind the rack, aim at a jack and press E.</p>
-  <div class="grid" style="margin-bottom:12px">${swCard('A')}${swCard('B')}${swCard('M')}</div>`;
+      </div></div>`;
+  const live = [0, 1].filter(n => r.feeds[n] && HSx.feedLive(st, r, n)), kwNow = (HSx.rackWatts(r) / 1000).toFixed(2);
+  const airBad = wrong ? 2 : !r.blanks && empty && empty < HSx.RACK_U ? 1 : 0, netSel = /^sw/.test(sel);
+  const chip = (key, on, a, b, lvl) => `<button data-rsel="${key}" aria-pressed="${on}" style="flex:1 1 150px;text-align:left;min-height:52px;padding:6px 12px;${on ? 'border-color:var(--cy);background:#1f3756;' : ''}"><span style="display:block;font-size:12px;color:var(--mut);font-weight:500">${a}</span><span style="color:${lvl === 2 ? '#ff8a96' : lvl === 1 ? '#ffb020' : '#2fe08a'}">${b}</span></button>`;
+  const chips = chip('power', sel === 'power', 'Power', live.length === 2 ? `A and B live · ${kwNow} kW` : live.length ? `Strip ${live[0] ? 'B' : 'A'} only · ${kwNow} kW` : 'No power', live.length === 2 ? 0 : live.length ? 1 : 2)
+    + chip('cool', sel === 'cool', 'Cooling', cool ? `${heat.toFixed(1)} kW heat · ${r.temp.toFixed(1)}°C` : 'Not connected', !cool ? 2 : heat > cc.dens || !cool.pipe ? 1 : 0)
+    + chip('air', sel === 'air', 'Airflow', wrong ? 'Faces the hot aisle' : airBad ? 'Blanking panels missing' : 'Good', airBad)
+    + chip('swA', netSel, 'Network', r.tor ? `Uplink ${(r.gbps || 0).toFixed(2)} of ${r.link || 0} Gbps` : 'No switch yet', !r.tor || !r.link ? 2 : 0);
+  let pane;
+  if (sel === 'power') pane = `<h3>Power · overhead busway and tap boxes</h3>${sideCard('A', 0)}${sideCard('B', 1)}<p class="sub">${st.failover === 'share' ? 'Failover: load sharing.' : 'Failover: backup on standby.'}</p>`;
+  else if (sel === 'cool') pane = `<h3>Cooling</h3><p>${cool ? `<b>${cool.id}</b> ${esc(cc.cls)} · sheds up to ${cc.dens} kW per rack ${heat > cc.dens ? red('· this rack is too dense') : ''}${!cool.pipe ? ' ' + red('· that cooler has no pipes to the yard loop') : ''} <button data-unplug="cool:${cool.id}">Unplug</button>` : 'Not connected.'}</p>${!cool ? '<button class="pri" data-run="cool">Run cooling line</button>' : ''}<p class="sub" style="margin-top:10px">This rack makes ${heat.toFixed(2)} kW of heat and sits at ${r.temp.toFixed(1)}°C.</p>`;
+  else if (sel === 'air') pane = `<h3>Airflow</h3><p>${wrong ? red('Front faces the hot aisle: +40% heat.') : grn('Front faces the cold aisle.')} ${r.blanks ? 'Blanking panels fitted.' : empty && empty < HSx.RACK_U ? amb(`${empty}U open leaks hot air (+${Math.round(40 * empty / HSx.RACK_U)}% heat).`) : ''} ${st.contain[r.zone] ? 'Aisle contained (-23% heat).' : ''}</p><div class="row"><button data-turn>Turn rack around ${money(100)}</button>${!r.blanks ? `<button class="pri" data-blanks>Fit blanking panels ${money(HSx.BLANK_PRICE)}</button>` : ''}</div>`;
+  else if (netSel) pane = `<div class="tabs" role="tablist" style="margin-bottom:10px">${[['swA', 'ToR A · primary'], ['swB', 'ToR B · backup'], ['swM', 'Management']].map(([k, l]) => `<button role="tab" aria-selected="${sel === k}" data-rsel="${k}">${l}</button>`).join('')}<span style="flex:1"></span><button data-patchall>Patch every server</button></div>${swCard(sel.slice(2))}<p class="sub" style="margin-top:8px">Every cable is at the back. Even jacks go to ToR A, odd jacks to ToR B, or plug any jack into any port by hand: walk behind the rack, aim at a jack and press E.</p>`;
+  else if (sel === 'add') pane = addCard;
+  else if (sel.startsWith('gear:')) pane = (gearHtml[sel.slice(5)] || '').replace('<details class="bay"', '<details class="bay one" open');
+  else pane = (bayList[r.bays.findIndex(d => d && 'dev:' + d.id === sel)] || '').replace('<details class="bay"', '<details class="bay one" open');
+  return `<div class="rk"><div class="rkelev"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0;font-size:20px">Rack ${esc(r.label)}</h2>${s ? '<span class="tag no">' + esc(s) + '</span>' : '<span class="tag ok">Online</span>'}</div>${elev}<div style="color:var(--mut);font-size:12px;margin-top:4px">${HSx.usedU(r) + 4} of 42U used</div></div>
+  <div class="rkmain"><div class="row" style="align-items:stretch">${chips}<button data-close>Close</button></div><div class="rkpane">${pane}</div>
+  <div class="row"><button class="${sel === 'add' ? '' : 'pri'}" data-rsel="add">Add a device</button>${newN ? `<button class="pri" data-setupall>Set up ${newN} new server${newN > 1 ? 's' : ''}</button>` : ''}<button data-auto>Auto-route idle servers</button><button data-compact>Close the gaps</button></div></div></div>`;
 }
 function infraHTML(iid) {
   const x = HSx.infra(st, iid); const c = HSx.cat(x.model);
@@ -764,22 +778,62 @@ function coreHTML(cid) { const c = st.cores.find(c => c.id === cid); const ups =
   ${c.broken ? '<button class="warn" data-reboot>Reboot (catch the green)</button>' : '<span class="tag ok">Healthy</span>'}
   <table style="margin-top:10px"><thead><tr><th>Port</th><th>Rack</th><th>Cable</th></tr></thead><tbody>${ups.sort((a, b) => a.u.port - b.u.port).map(({ r, u, k, sk }) => `<tr><td>${u.port + 1}</td><td>${r.label} ToR ${sk} U${k + 1}</td><td>${esc(HSx.CABLES[u.ctype].name)}</td></tr>`).join('') || '<tr><td colspan="3">Nothing plugged in yet.</td></tr>'}</tbody></table>`; }
 
-let tabletTab = 'customers';
+let tabletTab = 'home', shopCat = 'unlocks';
+// The tablet is six sections down the left; each holds up to three short pages (the old tabs).
+const TB_SECTIONS = [['home', 'Home', ['home']], ['customers', 'Customers', ['customers', 'small', 'rfp']], ['ops', 'Operations', ['pager', 'remote', 'agent']], ['site', 'Site', ['network', 'power', 'cooling', 'sites']], ['store', 'Store', ['shop', 'market', 'parts']], ['company', 'Company', ['ledger', 'crew']]];
+const TB_PAGES = { home: 'Do next', customers: 'Signed', small: 'Small jobs', rfp: 'Bid board', pager: 'Pager', remote: 'Remote tools', agent: 'Agent Ops', network: 'Network', power: 'Power', cooling: 'Cooling and gear', sites: 'Sites and travel', shop: 'Buy new', market: 'Used gear', parts: 'Spare parts', ledger: 'Ledger', crew: 'Crew and trophies' };
+const tbLast = {};
+const newServers = r => r.bays.filter(d => d && d.setup === false && !(d.buildLeft > 0)).length;
+// Home: the short list of what needs the crew most, each with one button
+function homeItems() {
+  const out = [], add = (rank, tone, tagTxt, title, sub, btn) => out.push({ rank, tone, tagTxt, title, sub, btn });
+  (st.tickets || []).filter(t => !t.closed).sort((a, b) => a.due - b.due).slice(0, 4).forEach(t => { const left = t.due - st.t;
+    add(0, 'no', left < 0 ? 'Late' : 'Now', esc(t.label), `${esc(siteName(t.site))} · ${left < 0 ? 'overdue ' + Math.ceil(-left / 60) + ' min' : 'respond within ' + Math.ceil(left / 60) + ' min'}${t.claimedBy ? ' · ' + esc(t.claimedBy) + ' is on it' : ''}`,
+      t.site !== curSite ? `<button class="pri" data-drive="${t.site}">Drive there</button>` : t.claimedBy === me.name ? '<button data-tab="pager">Open pager</button>' : `<button class="pri" data-claim="${t.id}:1">I'm on it</button>`); });
+  if (!st.racks.length) add(1, 'op', 'Start', 'Place your first rack', 'Close the tablet, look at a glowing floor slot and press E.', '');
+  st.kits.filter(k => st.t >= k.readyAt).forEach(k => add(1, 'op', 'Soon', 'A rack kit is waiting at the dock', `${esc(siteName(k.site))} · look at a free floor slot and press E to unpack it.`, ''));
+  st.racks.forEach(r => { const n = newServers(r); if (n) add(1, 'op', 'Soon', `Rack ${esc(r.label)} has ${n} new server${n > 1 ? 's' : ''} to set up`, 'They earn nothing until they are set up.', `<button class="pri" data-setuprack="${r.id}">Set up all</button>`); });
+  st.customers.forEach(cu => cu.reqs.forEach(rq => { if (rq.open) add(1, 'op', 'Soon', `${esc(cu.name)} has an open request`, `${esc(reqName(rq, cu))} · pay is cut 25% until it is done.`, '<button data-tab="customers">Customers</button>'); }));
+  const starving = st.customers.filter(cu => st.t >= cu.sla.start && cu.apps.some(a => !a.ok));
+  starving.slice(0, 2).forEach(cu => add(1, 'op', 'Soon', `${esc(cu.name)} is not getting full service`, 'Point more servers at it, or check power, cooling and network.', '<button data-tab="customers">Customers</button>'));
+  let idle = 0; st.racks.forEach(r => r.bays.forEach(d => { if (d && !d.assign && d.setup !== false && !d.broken) idle++; }));
+  if (idle && st.customers.length) add(2, 'ok', 'Idea', `${idle} server${idle > 1 ? 's have' : ' has'} no customer`, 'Idle servers only earn spot rental.', '<button class="pri" data-autoall>Auto-route them</button>');
+  (st.smalls || []).slice(0, 2).forEach(f => add(2, 'ok', 'New', `Small job: ${esc(f.name)}`, `${f.apps.map(([t, n]) => n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(', ')} · fixed price, no bid.`, `<button class="pri" data-small="${f.id}">Sign</button>`));
+  const bids = (st.rfps || []).filter(f => f.rep <= st.rep);
+  if (bids.length) add(2, 'ok', 'New', `${bids.length} contract${bids.length > 1 ? 's' : ''} open for bids`, `The first closes in ${Math.ceil(Math.max(0, Math.min(...bids.map(f => f.expires)) - st.t) / 60)} min.`, '<button data-tab="rfp">Bid board</button>');
+  const arrived = (st.orders || []).filter(o => st.t >= o.readyAt).length;
+  if (arrived) add(2, 'ok', 'New', `${arrived} part order${arrived > 1 ? 's have' : ' has'} arrived at the dock`, 'Stock them on your shelves.', '<button data-tab="parts">Spare parts</button>');
+  const lic = HSx.licenseList().filter(k => HSx.licenseState(st, k) === 'ready');
+  if (lic.length) add(3, '', 'Idea', `You can unlock ${esc(licName(lic[0]))}${lic.length > 1 ? ' and ' + (lic.length - 1) + ' more' : ''}`, 'You have the level, money and XP for it.', '<button data-shopcat="unlocks" data-tab="shop">Open Store</button>');
+  return out.sort((a, b) => a.rank - b.rank);
+}
+function homeTab() {
+  const S = st.sites[curSite], items = homeItems(), inc = st.customers.reduce((a, c) => a + (c.rate || 0), 0) * 60, nT = (st.tickets || []).filter(t => !t.closed).length;
+  const up = st.customers.filter(cu => st.t >= cu.sla.start), okN = up.filter(cu => slaPct(cu) >= cu.sla.target).length;
+  const stat = (a, b, c, col) => `<div class="card" style="flex:1 1 150px"><p style="margin:0;font-size:12px">${a}</p><div class="ch" style="font-size:22px;font-weight:700;color:${col || 'var(--txt)'}">${b}</div><p style="margin:0;font-size:12px">${c}</p></div>`;
+  return `<div class="row" style="margin-bottom:12px;align-items:stretch">${stat('Income', money(inc) + '/min', st.customers.length + ' customer' + (st.customers.length === 1 ? '' : 's'), '#2fe08a')}${stat('Contracts on track', up.length ? okN + ' of ' + up.length : 'none yet', 'uptime targets')}${stat('Power at ' + esc(siteName(curSite)), (S.load || 0).toFixed(1) + ' kW', S.grid.up ? 'PUE ' + (S.pue || 0).toFixed(2) : 'GRID DOWN', S.grid.up ? '' : '#ff5767')}${stat('Open tickets', String(nT), nT ? 'see the top of the list' : 'all quiet', nT ? '#ff5767' : '')}</div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Do next</h3><span style="color:var(--mut);font-size:12px">most urgent first</span></div>
+    ${items.map(it => `<div class="donext"><div><span class="tag ${it.tone}">${it.tagTxt}</span> <b>${it.title}</b><br><span style="color:var(--mut);font-size:13px">${it.sub}</span></div><div class="row">${it.btn}</div></div>`).join('') || '<p style="margin:10px 0 0">Nothing needs you right now. Good time to grow: sign a small job, bid on a contract or order another rack.</p>'}</div>
+    <div class="row" style="margin-top:12px"><span style="color:var(--mut);font-size:13px">Shortcuts</span><button data-tab="sites">Travel</button><button data-tab="shop">Store</button><button data-tab="remote">Remote tools</button><button data-tab="power">Power path</button></div>`;
+}
 function tabletHTML(tab) {
-  tab = tab || tabletTab; tabletTab = tab;
+  tab = tab || tabletTab; if (!TB_PAGES[tab]) tab = 'home'; tabletTab = tab;
   const nT = (st.tickets || []).filter(t => !t.closed).length, nR = (st.rfps || []).filter(f => f.rep <= st.rep).length;
-  const nS = (st.smalls || []).length; const tabs = [['customers', 'Customers' + (nS ? ` <span class="tag ok" style="padding:0 6px">${nS}</span>` : '')], ['rfp', 'RFP board' + (nR ? ` <span class="tag ok" style="padding:0 6px">${nR}</span>` : '')], ['pager', 'Pager' + (nT ? ` <span class="tag no" style="padding:0 6px">${nT}</span>` : '')], ['network', 'Network'], ['remote', 'Remote tools'], ['power', 'Power & cooling'], ['parts', 'Spare parts' + ((n => n ? ` <span class="tag ok" style="padding:0 6px">${n}</span>` : '')((st.orders || []).filter(o => st.t >= o.readyAt).length))], ['sites', 'Sites & travel'], ['shop', 'Shop' + ((n => n ? ` <span class="tag ok" style="padding:0 6px">${n}</span>` : '')(HSx.licenseList().filter(k => HSx.licenseState(st, k) === 'ready').length))], ['market', 'Used gear'], ['agent', 'Agent Ops'], ['ledger', 'Ledger'], ['crew', 'Crew & trophies']];
+  const nS = (st.smalls || []).length;
   let body = '';
-  if (tab === 'customers') {
+  if (tab === 'home') body = homeTab();
+  else if (tab === 'small') body = `<p class="sub">Tiny walk-in contracts at a fixed price. Tap Sign and they are yours. One small server is enough for most of them.</p><div class="grid">${smallCards() || '<p class="sub">None right now. A new one walks in every minute or two.</p>'}</div>`;
+  else if (tab === 'customers') {
     const signed = st.customers.map(cu => { const p = slaPct(cu), left = Math.max(0, HSx.SLA_TERM - cu.sla.totT), grace = st.t < cu.sla.start;
       return `<div class="card"><h3>${esc(cu.name)} <span class="tag">${siteName(cu.site)}</span></h3><p>${money((cu.rate || 0) * 60)}/min${cu.reqs.some(r => r.open) ? ' · <span style="color:#ffb020">' + cu.reqs.filter(r => r.open).length * 25 + '% penalty</span>' : ''}</p>
       <p><b>SLA ${cu.sla.target}%</b> · ${grace ? 'starts in ' + (cu.sla.start - st.t) + 's (setup time)' : `this term ${p.toFixed(2)}% ${p >= cu.sla.target ? grn('on track') : red('at risk')} · ${Math.ceil(left / 60)} min left`} · renewed ${cu.sla.renewals}x${cu.sla.misses ? ' · ' + red(cu.sla.misses + ' miss') : ''}</p>
       ${cu.apps.map((a, i) => `<div style="margin:6px 0">${shapeSVG(a.type)} <b>App ${i}</b> ${HSx.APPS[a.type].name} <span style="color:var(--mut);font-size:12px">${a.delivered.toLocaleString()} / ${a.need.toLocaleString()}${a.type === 'S' ? ' TB' : ' IOPS'} · load ${Math.round((a.util || 0) * 100)}%</span>${bar(a.delivered, a.need, a.ok ? HSx.APPS[a.type].color : '#ff5767')}</div>`).join('')}
       ${cu.reqs.map(rq => rq.done ? '<span class="tag ok">Request done</span> ' : rq.open ? `<span class="tag op">Open: ${reqName(rq, cu)}</span> ` : '').join('')}</div>`; }).join('');
     const leads = st.leads.map(id => HSx.CUSTOMERS.find(c => c.id === id)).map(c => `<div class="card"><h3>${esc(c.name)}</h3><p>${c.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p><p>SLA ${c.sla}% uptime · needs reputation ${c.rep}${c.reqs.length ? ' · will open ' + c.reqs.length + ' request' + (c.reqs.length > 1 ? 's' : '') : ''}</p><button class="pri" data-sign="${c.id}" ${st.rep < c.rep ? 'disabled' : ''}>Sign at ${siteName(curSite)}</button></div>`).join('');
-    body = `<p class="sub">Contracts run ${HSx.SLA_TERM / HSx.DAY} game days. Beat the uptime target and they renew with +8% pay. Miss it and you pay a 10% service credit; miss twice and they leave. Uptime counts only when every app is at 100%.</p><h3>Signed</h3><div class="grid" style="margin-bottom:14px">${signed || '<p class="sub">None yet.</p>'}</div><h3>Small jobs <span class="tag ok">no bid needed</span></h3><p class="sub">Tiny walk-in contracts at a fixed price. Tap Sign and they are yours. One small server is enough for most of them.</p><div class="grid" style="margin-bottom:14px">${smallCards() || '<p class="sub">None right now. A new one walks in every minute or two.</p>'}</div><p class="sub">Bigger customers come from the <button data-tab="rfp" style="min-height:28px">RFP board</button>: bid against NimbusCore to win them.</p>`; void leads;
+    body = `<p class="sub">Contracts run ${HSx.SLA_TERM / HSx.DAY} game days. Beat the uptime target and they renew with +8% pay. Miss it and you pay a 10% service credit; miss twice and they leave. Uptime counts only when every app is at 100%.</p><h3>Signed</h3><div class="grid" style="margin-bottom:14px">${signed || '<p class="sub">None yet.</p>'}</div><p class="sub">New customers: <button data-tab="small" style="min-height:28px">Small jobs</button> sign with no bid, bigger ones come from the <button data-tab="rfp" style="min-height:28px">Bid board</button>.</p>`; void leads;
   } else if (tab === 'network') body = networkTab();
-  else if (tab === 'power') body = pathHTML() + powerTab();
+  else if (tab === 'power') body = pathHTML();
+  else if (tab === 'cooling') body = powerTab();
   else if (tab === 'parts') body = partsTab();
   else if (tab === 'remote') body = remoteTab();
   else if (tab === 'sites') {
@@ -809,7 +863,14 @@ function tabletHTML(tab) {
       <div class="row" style="margin-top:10px"><span>Game speed</span>${[1, 3, 10].map(s => `<button data-speed="${s}" ${(NET.info() || { settings: {} }).settings.speed === s ? 'class="pri"' : ''} ${NET.isHost() ? '' : 'disabled'}>${s}x</button>`).join('')}${NET.isHost() ? '' : '<span class="tag">host only</span>'}</div>
       <p class="sub" style="margin-top:10px">Grid power is billed by the hour: ${esc(HSx.touName(st))} now (night 0.6x, day 1x, 4 to 9 PM peak 1.6x). Sold gear: ${money(L.sold || 0)}.</p>`;
   }
-  return `<button class="close" data-close>Close</button><h2>Ops tablet <span class="tag">${siteName(curSite)}</span></h2><div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${k === tab}" data-tab="${k}">${l}</button>`).join('')}</div>${body}`;
+  const nL = HSx.licenseList().filter(k => HSx.licenseState(st, k) === 'ready').length, nO = (st.orders || []).filter(o => st.t >= o.readyAt).length, nH = homeItems().filter(i => i.rank < 2).length;
+  const pageN = { small: nS, rfp: nR, pager: nT, shop: nL, parts: nO }, bad = { pager: 1 };
+  const badge = (n, red1) => n ? ` <span class="tag ${red1 ? 'no' : 'ok'}" style="padding:0 7px">${n}</span>` : '';
+  const sec = TB_SECTIONS.find(x => x[2].includes(tab)) || TB_SECTIONS[0]; tbLast[sec[0]] = tab;
+  const rail = TB_SECTIONS.map(([k, l, pages]) => { const n = k === 'home' ? nH : pages.reduce((a, p1) => a + (pageN[p1] || 0), 0);
+    return `<button role="tab" aria-selected="${k === sec[0]}" data-tab="${tbLast[k] || pages[0]}"><span>${l}</span>${badge(n, k === 'home' || k === 'ops')}</button>`; }).join('');
+  const pills = sec[2].length > 1 ? `<div class="tabs" role="tablist">${sec[2].map(k => `<button role="tab" aria-selected="${k === tab}" data-tab="${k}">${TB_PAGES[k]}${badge(pageN[k], bad[k])}</button>`).join('')}</div>` : '';
+  return `<div class="tb"><nav class="rail" aria-label="Tablet sections"><div class="ch" style="font-size:18px;font-weight:700;padding:0 6px 4px">Ops tablet<br><span class="tag">${siteName(curSite)}</span></div>${rail}<span style="flex:1"></span><button data-close>Close</button></nav><div class="tbmain${/^(shop|market|parts|cooling|network)$/.test(tab) ? ' rows' : ''}">${pills}${body}</div></div>`;
 }
 function networkTab() {
   const S = st.sites[curSite], site = curSite;
@@ -883,7 +944,7 @@ function shopTab() {
   const models = ['web1', 'db1', 'gpu1', 'sto1', 'web2', 'gpu2'].filter(m => HSx.unlocked(st, m));
   let iops = 0, tb = 0, w = cfg.tor ? HSx.cat(cfg.tor === true ? 'tor1' : cfg.tor).watts : 0; cfg.bays.forEach(b => { if (b) { const c = HSx.cat(b.m); iops += c.iops; tb += c.tb || 0; w += c.watts; } });
   const kits = st.kits.filter(k => k.site === curSite);
-  return `${unlocks}<h3>Rack configurator</h3><div class="card" style="margin-bottom:14px"><p>Spec a whole rack, order it as one kit, and it's delivered to this site's loading dock. Kits arrive with blanking panels and every server pre-patched at the back (jacks split across both switches when you add a backup, plus purple management cables). Prebuilt servers have dual PSUs. Build-it-yourself parts save 25%, have one PSU, and take ${HSx.BUILD_SECS}s each to assemble.</p>
+  const full = `${unlocks}<h3>Rack configurator</h3><div class="card" style="margin-bottom:14px"><p>Spec a whole rack, order it as one kit, and it's delivered to this site's loading dock. Kits arrive with blanking panels and every server pre-patched at the back (jacks split across both switches when you add a backup, plus purple management cables). Prebuilt servers have dual PSUs. Build-it-yourself parts save 25%, have one PSU, and take ${HSx.BUILD_SECS}s each to assemble.</p>
       <div class="row" style="margin-bottom:8px"><label for="cfgm">Rack</label><select id="cfgm" data-cfg="model">${['rack1', 'rack2'].filter(m => HSx.unlocked(st, m)).map(m => `<option value="${m}" ${cfg.model === m ? 'selected' : ''}>${esc(HSx.cat(m).name)} ${money(HSx.cat(m).price)}</option>`).join('')}</select>
       <label for="cfgt">ToR</label><select id="cfgt" data-cfg="tor"><option value="">None</option>${['tor1', 'tor2', 'tor3'].filter(m => HSx.unlocked(st, m)).map(m => `<option value="${m}" ${(cfg.tor === true ? 'tor1' : cfg.tor) === m ? 'selected' : ''}>${esc(HSx.cat(m).name)} ${money(HSx.cat(m).price)}</option>`).join('')}</select>
       <label for="cfgtb">Backup ToR</label><select id="cfgtb" data-cfg="torB"><option value="">None</option>${['tor1', 'tor2', 'tor3'].filter(m => HSx.unlocked(st, m)).map(m => `<option value="${m}" ${cfg.torB === m ? 'selected' : ''}>${esc(HSx.cat(m).name)} ${money(HSx.cat(m).price)}</option>`).join('')}</select>
@@ -900,12 +961,18 @@ function shopTab() {
       <h3>Optics stock ${pro() ? '' : '<span class="tag">Simple networking buys these for you</span>'}</h3><div class="grid">${Object.entries(HSx.OPTICS).map(([k, o]) => `<div class="card"><h3>${o.name}</h3><p>In stock: ${st.optics[k]}</p><button data-optic="${k}" ${pro() ? '' : 'disabled'}>Buy 2 for ${money(o.price * 2)}</button></div>`).join('')}</div>
       <h3>Floor space at ${siteName(curSite)}</h3><p class="sub">Unlock a row, then extend it ${HSx.FLOOR_STEP} rack slots at a time. Racks you already have stay where they are. You can also press ${K('E')} on the taped-off floor at the end of a row.</p><div class="grid">${HSx.ZONES.filter(z => z.site === curSite).map(z => { const have = HSx.zoneSlots(st, z.id), left = HSx.floorLeft(st, z.id), p = HSx.floorPrice(st, z.id); return `<div class="card"><h3>${z.name}</h3><p>${st.zones[z.id] ? `${have} of ${z.max} rack slots · ${st.racks.filter(r => r.zone === z.id).length} racks placed` : `${z.slots} rack slots to start (grows to ${z.max}) · level ${z.lvl}`}</p><div class="bar"><i style="width:${(st.zones[z.id] ? have : 0) / z.max * 100}%"></i></div>${!st.zones[z.id] ? `<button class="pri" data-zone="${z.id}" ${st.level >= z.lvl && st.money >= z.price ? '' : 'disabled'}>Unlock ${money(z.price)}</button>` : left >= HSx.FLOOR_STEP ? `<button class="pri" data-floor="${z.id}" ${st.money >= p ? '' : 'disabled'}>+${HSx.FLOOR_STEP} slots ${money(p)}</button>` : '<span class="tag ok">Full row</span>'}</div>`; }).join('')}</div>
       <h3>Staff</h3><div class="grid"><div class="card"><h3>Technician</h3><p>Fixes one broken device every 20 s · $3/s salary · hired: ${st.staff.techs}</p><button data-hire>Hire</button></div></div>`;
+  // one category at a time, so nothing on the Store needs scrolling through
+  const marks = ['<h3>Unlocks', '<h3>Rack configurator', '<h3>Power</h3>', '<h3>Own power', '<h3>Cooling', '<h3>Yard', '<h3>Optics', '<h3>Floor space', '<h3>Staff'];
+  const cut = (a, b) => { const x = full.indexOf(marks[a]), y = b < marks.length ? full.indexOf(marks[b]) : full.length; return x < 0 ? '' : full.slice(x, y < 0 ? full.length : y); };
+  const cats = [['unlocks', 'Unlocks' + (ready.filter(k => HSx.licenseState(st, k) === 'ready').length ? ` <span class="tag ok" style="padding:0 7px">${ready.filter(k => HSx.licenseState(st, k) === 'ready').length}</span>` : ''), cut(0, 1)], ['kit', 'Rack kits', `<div class="norows">${cut(1, 2)}</div>`], ['power', 'Power', cut(2, 4)], ['cooling', 'Cooling', cut(4, 6)], ['more', 'Floor, optics and staff', cut(6, 9)]];
+  const cur = cats.find(c => c[0] === shopCat) || cats[0];
+  return `<div class="tabs" role="tablist" style="margin-bottom:10px">${cats.map(([k, l]) => `<button role="tab" aria-selected="${k === cur[0]}" data-shopcat="${k}" style="min-height:36px;border-radius:18px">${l}</button>`).join('')}</div><p class="sub" style="margin:0 0 8px;font-size:12px">Servers and switches are not sold here. Add them from a rack: look at it and press E.</p>${cur[2]}`;
 }
 function reqName(rq, cu) { const a = cu.apps[rq.app]; return rq.kind === 'internet' ? `App ${rq.app} Internet TCP 443` : rq.kind === 'ssh' ? `App ${rq.app} SSH from office ${cu.office}` : rq.kind === 'subnet' ? `App ${rq.app} dedicated subnet ${rq.need.toLocaleString()} IOPS` : `App ${rq.app} ${a.need} TB storage`; }
-function openRack(id) { openPanel('rack', id, rackHTML(id)); }
+function openRack(id, sel) { if (sel) rackSel[id] = sel; openPanel('rack', id, rackHTML(id)); $('panel').classList.add('wide'); }
 function openInfra(id) { openPanel('infra', id, infraHTML(id)); }
 function openCore(id) { openPanel('core', id, coreHTML(id)); }
-function openTablet(tab) { if (!playing) return; openPanel('tablet', tab || tabletTab, tabletHTML(tab || tabletTab)); }
+function openTablet(tab) { if (!playing) return; tab = tab || 'home'; openPanel('tablet', tab, tabletHTML(tab)); $('panel').classList.add('wide'); }
 // ---------- slide-out server upgrades: the server rides out on its rails, lid up, with a parts menu ----------
 let srvSlot = 'cpu', srvBack = null;
 const SLOT_NAME = { cpu: 'Processor', ram: 'Memory', disk: 'Drives', gpu: 'GPUs', nic: 'Network card', fan: 'Fans', psu: 'Power supplies' };
@@ -1041,7 +1108,11 @@ function pickPart(e) {
 function bindPanel() {
   const Pb = $('panelBody'); const on = (sel, fn) => Pb.querySelectorAll(sel).forEach(b => b.addEventListener('click', e => { e.preventDefault(); fn(b); }));
   on('[data-close]', closePanel);
-  on('[data-tab]', b => { panelArg = b.dataset.tab; refreshPanel(); $('panelBody').scrollTop = 0; });
+  on('[data-tab]', b => { if (b.dataset.shopcat) shopCat = b.dataset.shopcat; panelArg = b.dataset.tab; refreshPanel(); $('panelBody').scrollTop = 0; });
+  on('[data-rsel]', b => { rackSel[panelArg] = b.dataset.rsel; refreshPanel(); });
+  on('[data-shopcat]:not([data-tab])', b => { shopCat = b.dataset.shopcat; refreshPanel(); $('panelBody').scrollTop = 0; });
+  on('[data-setuprack]', b => act(() => toast(HSx.setupAll(st, b.dataset.setuprack, false) + ' servers setting up', 'good'))());
+  on('[data-autoall]', () => act(() => { let n = 0; st.racks.forEach(r => { n += HSx.autoAssignRack(st, r.id) || 0; }); toast(n + ' servers routed', 'good'); })());
   Pb.querySelectorAll('[data-bayd]').forEach(d => d.addEventListener('toggle', () => { if (d.open) { openBays.add(d.dataset.bayd); closedBays.delete(d.dataset.bayd); } else { openBays.delete(d.dataset.bayd); closedBays.add(d.dataset.bayd); } }));
   Pb.querySelectorAll('summary select, summary button').forEach(el => el.addEventListener('click', e => e.stopPropagation()));
   const bayBuy = (i, self) => act(() => { const m = $('bmNew').value; const d = HSx.installServer(st, panelArg, m, null, self); if (d) { HSx.autoAssignRack(st, panelArg); openBays.add(d.id); toast(self ? `Building ${HSx.cat(m).name} from parts for ${money(HSx.selfPrice(m))} (${HSx.BUILD_SECS}s). Plug its jacks in at the back of the rack.` : `Installed prebuilt ${HSx.cat(m).name}. Plug its jacks in at the back of the rack, then set it up.`, 'good'); } else toast(HSx.freeU(HSx.rack(st, panelArg), HSx.uOf(m)) < 0 ? 'No free space that size in this rack' : 'Not enough money', 'bad'); })();

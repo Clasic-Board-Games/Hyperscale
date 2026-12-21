@@ -193,16 +193,20 @@ export function installV4(C) {
     return (x.kind === 'cool' ? C.eastPos : C.westPos)(x.spot);
   }
   const outdoor = x => x.kind === 'gen' || x.kind === 'heat';
-  function infraSig(x) { return [x.model, x.broken, x.tripped, x.out, x.state, x.fuel < 0.2, x.filter < 0.3, (x.charge * 10) | 0, x.side, x.wired, x.pipe, ((x.wear || 0) * 4) | 0, outdoor(x) ? rank(x, x.kind) : 0].join(); }
+  function infraSig(x) { return [x.kind === 'ups' ? upsKey(x) : '', x.model, x.broken, x.tripped, x.out, x.state, x.fuel < 0.2, x.filter < 0.3, (x.charge * 10) | 0, x.side, x.wired, x.pipe, ((x.wear || 0) * 4) | 0, outdoor(x) ? rank(x, x.kind) : 0].join(); }
   function makeInfra(x) {
     const m = x.model;
-    if (x.kind === 'ups') return PLANT.ups(m, { state: x.broken ? 'fault' : 'on' });
+    if (x.kind === 'ups') { const v = upsView(x); return PLANT.ups(m, { state: v.state, batt: v.batt, load: v.load, kw: HSx.cat(m).kw }); }
     if (x.kind === 'gen') return PLANT.generator(m, { state: x.state === 'run' ? 'run' : 'off' });
     if (x.kind === 'solar') return PLANT.solar({}); if (x.kind === 'battery') return PLANT.batteryBank({ charge: x.charge });
     if (x.kind === 'heat') { if (m === 'ct1') return YARD.coolingTower({}); const c = YARD.chiller({}); if (m === 'cond1') c.scale.setScalar(0.5); const q = new THREE.Group(); q.add(c); return q; }
     const cls = HSx.cat(m).cls; return cls === 'Immersion' ? PLANT.immersion({}) : cls === 'Liquid' ? PLANT.cdu({}) : cls === 'In-row' ? PLANT.inRow({}) : PLANT.airHandler(m, {});
   }
-  const infraKey = x => x.kind === 'gen' ? `gen:${x.model}:${x.state === 'run' ? 1 : 0}` : x.kind === 'ups' ? `ups:${x.model}:${x.broken ? 1 : 0}` : x.kind === 'battery' ? `batt:${Math.round((x.charge || 0) * 4)}` : `${x.kind}:${x.model}`;
+  // what a UPS front screen shows, in steps of 10% so the model is only redrawn when the reading really moves
+  function upsView(x) { const kw = HSx.cat(x.model).kw || 1, load = Math.round(Math.min(1.5, (x.load || 0) / kw) * 10) / 10, batt = Math.round((x.charge ?? 1) * 10) / 10;
+    return { state: x.broken ? 'fault' : x.tripped ? 'overload' : x.out ? 'empty' : x.drain ? 'batt' : 'ok', batt, load }; }
+  const upsKey = x => { const v = upsView(x); return `ups:${x.model}:${v.state}:${v.batt}:${v.load}`; };
+  const infraKey = x => x.kind === 'gen' ? `gen:${x.model}:${x.state === 'run' ? 1 : 0}` : x.kind === 'ups' ? upsKey(x) : x.kind === 'battery' ? `batt:${Math.round((x.charge || 0) * 4)}` : `${x.kind}:${x.model}`;
   const box3 = new THREE.Box3(), size3 = new THREE.Vector3();
   function buildInfra(x) {
     const st = S(); C.drop((world.infra[x.id] || {}).g);

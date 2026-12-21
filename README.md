@@ -1,3 +1,49 @@
 # Hyperscale
 
-A first-person co-op data center tycoon for the family game launcher. The game itself arrives in the first pull request.
+**Build it · Cable it · Keep it up.** A first-person co-op data center tycoon for the family game launcher.
+Start in a garage with one rack and grow to a campus of sites linked by fiber. Rack real-looking servers,
+patch every cable into numbered switch ports, run power and cooling, bid on contracts against a rival company,
+answer the pager when things break, and keep uptime high and the power bill low.
+
+* One saved career the crew keeps coming back to, **up to 8 players**. Only the host can reopen it; the crew joins by invite or from the family lobby.
+* Voice for the whole crew, or proximity voice (closer is louder). Launcher sign-in, audio and video settings, invites and leaderboards.
+* While nobody plays, the business earns capped idle pay (up to 8 hours at a reduced rate) and a few things may break.
+
+## Packages
+
+| Package | What it is |
+| --- | --- |
+| `packages/rules` | The rules engine (`src/engine.js`, plain JS, no DOM). One tick = one game second, 600 ticks = one game day. A career is one JSON object, so it saves to disk and travels over the wire as is. `ACTIONS` lists the player actions the server accepts. |
+| `packages/server` | Colyseus game server. `CareerRoom` runs one career: the clock, every player action, Finance approvals, positions and pings, chat, autosave every minute, and session results to the launcher. `/api/careers` lists your saves. |
+| `packages/client` | The 3D game (three.js). `src/game/game.js` is the world, panels and tablet; `src/net.ts` connects it to the server. Your own actions apply at once and go to the server; snapshots from the server replace the local copy. |
+| `packages/launcher-mock` | A stand-in launcher for local development. |
+
+## Gameplay systems
+
+Racks, switches and port-level patching · servers built from parts (load drives watts and heat) · grid, UPS,
+generators, A/B PDUs · hot and cold aisles, containment and four cooling tiers · ISPs, uplink tiers, cable and optic
+types, ToR / aggregation / spine, firewall tiers and rules · VMs from level 4 · SLA contracts · floor space and
+three sites with a service van · licenses (unlock gear with money + XP) · **RFP board** (bid against NimbusCore) ·
+**pager tickets** with a response clock · **viral spikes, booked launches and DDoS** · **used-gear market** (sell,
+refurb, GPU shortages) · **rooftop solar, battery bank and time-of-day power rates** · **16 achievements** on the
+trophy wall.
+
+## Run it locally
+
+```
+npm install
+npm run dev        # launcher mock :4000, game server :2567, client :5173
+```
+
+Open http://localhost:5173 and sign in with any name (dev sign-in). Open a second browser to play as a crew.
+
+```
+npm run build
+npm test           # rules engine + game server
+```
+
+## Deploy
+
+One container serves the game server and the built client: `deploy/Dockerfile`. Behind the launcher it runs at
+`/play/hyperscale/` (see `games/hyperscale` in the Game-Launcher repo). Career saves live in `DATA_DIR/careers`.
+Settings and the result contract: [docs/launcher-sync.md](docs/launcher-sync.md).

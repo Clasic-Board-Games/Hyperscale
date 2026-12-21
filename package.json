@@ -1,0 +1,25 @@
+{
+  "name": "hyperscale",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Hyperscale: a first-person co-op data center tycoon for family play. One saved career, up to 8 players, voice, launcher sign-in and leaderboards",
+  "workspaces": [
+    "packages/rules",
+    "packages/server",
+    "packages/launcher-mock",
+    "packages/client"
+  ],
+  "scripts": {
+    "build": "npm run build -w @hyperscale/rules && npm run build -w @hyperscale/server && npm run build -w @hyperscale/launcher-mock && npm run build -w @hyperscale/client",
+    "test": "npm test -w @hyperscale/rules && npm test -w @hyperscale/server",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "dev": "concurrently -n launcher,server,client -c blue,green,magenta \"npm run dev -w @hyperscale/launcher-mock\" \"npm run dev -w @hyperscale/server\" \"npm run dev -w @hyperscale/client\""
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

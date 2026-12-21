@@ -1,0 +1,311 @@
+// Hyperscale v4 scene pieces: the realistic rack (servers, rear jacks, primary and backup switch, management switch,
+// patch cables down the back), the plant models, the outside yard, the busways and the spares bench.
+// game.js owns the scene and the career; it hands this module what it needs in C.
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { bake, baked, template } from './assets/bake.js';
+import { U, RACK, M as KM, LED, leds, box as kbox, rbox, cyl, paint, label as klabel, at, inst, G, pipe as kpipe } from './assets/kit.js';
+import { server, netSwitch, blank, SERVERS, CABLE } from './assets/it.js';
+import { rackFrame, ZFACE, ZREAR, uY } from './assets/rack.js';
+import * as PLANT from './assets/plant.js';
+import * as YARD from './assets/yard.js';
+import * as SITE from './assets/site.js';
+
+const { W, D, H, RAIL } = RACK;
+export const SPEEDS = ['1G', '10G', '25G', '100G', '400G', '800G'];
+const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+const SW_U = { A: 42, B: 40, M: 39 }, MGR_U = 41, PULL = 0.62;
+export const swModel = m => (m === 'tor3' ? 'tor2' : m);
+export const swKey = k => (k === 'B' ? 'torB' : k === 'M' ? 'mgmt' : 'tor');
+
+function swTemplate(model) { const key = 'sw:' + model; if (!template(key)) baked(key, () => netSwitch(swModel(model), { cables: false, usedList: [], uplinks: [] })); return template(key); }
+/** Port centres of a switch in rack-local coordinates (the switch faces the back of the rack). */
+export function portPos(model, k) {
+  const P = swTemplate(model).userData.ports, y0 = uY(SW_U[k]);
+  return { acc: P.acc.map(([x, y]) => new THREE.Vector3(-x, y0 + y, ZREAR - 0.004)), up: P.up.map(([x, y]) => new THREE.Vector3(-x, y0 + y, ZREAR - 0.004)) };
+}
+const cableR = k => (k === 'cat6' || k === 'mgmt' ? 0.0024 : k === 'dac' ? 0.0028 : 0.0018);
+function tubeGeo(pts, r, seg = 26) { return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(p[0], p[1], p[2])), false, 'centripetal'), seg, r, 5, false); }
+
+export function installV4(C) {
+  const { HSx, scene, world, hitList } = C;
+  const S = () => C.st;
+  const addHit = (parent, w, h, d, x, y, z, hit) => { const m = new THREE.Mesh(unitBox, hitMat); m.scale.set(w, h, d); m.position.set(x, y, z); m.userData.hit = hit; parent.add(m); hitList.push(m); return m; };
+
+  // ---------------------------------------------------------------- racks
+  let pull = { id: null, z: 0 };
+  const TAGNAME = { cpu: 'CPU', ram: 'Memory', disk: 'Drives', gpu: 'GPU', nic: 'Network card', fan: 'Fans', psu: 'Power' }, tagTex = {};
+  function tagMat(slot) { if (!tagTex[slot]) { const c = document.createElement('canvas'); c.width = 256; c.height = 64; const x = c.getContext('2d'); x.fillStyle = '#0b1622'; x.beginPath(); x.roundRect(2, 2, 252, 60, 14); x.fill(); x.lineWidth = 4; x.strokeStyle = HSx.HOT_SWAP[slot] || slot === 'psu' ? '#2fe08a' : '#ffb020'; x.stroke(); x.fillStyle = '#eaf6ff'; x.font = '700 30px Inter, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(TAGNAME[slot], 128, 34); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; tagTex[slot] = new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true }); } return tagTex[slot]; }
+  /** Floating labels over the parts of the open server; each is a click target for the parts menu. */
+  function partTags(sg, d, top, depth, rid) {
+    const slots = [...HSx.partSlots(d), 'psu'], gpu = slots.includes('gpu');
+    const at = { disk: [-0.1, 0.06], fan: [0.1, 0.2], cpu: [-0.07, gpu ? 0.34 : 0.45], ram: [0.12, gpu ? 0.34 : 0.45], gpu: [0, 0.6], nic: [0.13, 0.88], psu: [-0.13, 0.88] };
+    slots.forEach(s2 => { const p = at[s2]; if (!p) return; const z = ZFACE - p[1] * depth, sp = new THREE.Sprite(tagMat(s2)); sp.scale.set(0.11, 0.0275, 1); sp.position.set(p[0], top + 0.075, z); sp.renderOrder = 20; sp.userData.skip = true; sg.add(sp);
+      addHit(sg, 0.12, 0.05, 0.1, p[0], top + 0.06, z, { kind: 'srvpart', slot: s2, id: d.id, rack: rid }); });
+  }
+  /** Slides the pulled-out server forward on its rails. */
+  function tickPull(dt) { const id = C.pulled(); if (!id) { pull = { id: null, z: 0 }; return; } if (pull.id !== id) return; pull.z += (PULL - pull.z) * Math.min(1, dt * 5);
+    Object.values(world.racks).forEach(w => w.g.children.forEach(c => { if (c.userData.pull === id) c.position.z = pull.z; })); }
+  const bayU = i => 1 + i * 4;
+  function rackSig(r) {
+    const st = S(), sw = s => (s ? s.model + (s.broken ? 'x' : '') + s.ports.map(p => (p ? 1 : 0)).join('') + JSON.stringify(s.up || s.wired) : '-');
+    return [r.model, r.face, r.blanks, sw(r.tor), sw(r.torB), sw(r.mgmt), r.feeds.join(), [0, 1].map(i => (HSx.feedLive(st, r, i) ? 1 : 0)).join(''), JSON.stringify(r.taps || {}),
+      r.bays.map(d => (d ? d.model + (d.broken ? 'x' : '') + (d.buildLeft > 0 ? 'b' : '') + (d.hung ? 'h' : '') + (d.off ? 'o' : '') + (d.setup === false ? 's' : '') + d.psu + JSON.stringify(d.links || 0) + (d.mg ?? '_') + (d.parts.nic || 0) + (HSx.targetsOf(d).length ? 'a' : 'i') : '_')).join(','),
+      HSx.rackStatus(st, r) ? 0 : 1, r.hot ? 'h' : '', C.pulled() && r.bays.some(d => d && d.id === C.pulled()) ? 'P' + C.pulled() : ''].join('|');
+  }
+  function buildRack(r) {
+    const st = S(); C.drop((world.racks[r.id] || {}).g);
+    const g = new THREE.Group(); g.position.set(C.slotX(r.slot, r.zone), 0, C.zZ(r.zone)); g.rotation.y = r.face === 1 ? 0 : Math.PI;
+    const online = !HSx.rackStatus(st, r), fa = HSx.feedLive(st, r, 0), fb = HSx.feedLive(st, r, 1), low = C.gq() === 0;
+    // cabinet: baked once per look; the door hinge stays live so it can swing
+    const frame = baked(`frame:${r.model}:${fa ? 1 : 0}${fb ? 1 : 0}`, () => { const f = rackFrame({ model: r.model, feedA: fa, feedB: fb, status: '#20242a' }), hg = f.userData.hinge; hg.rotation.y = 0; f.updateMatrixWorld(true); const b = bake(hg); hg.clear(); b.children.slice().forEach(c => hg.add(c)); return f; }, { keep: o => !!o.userData.skipBounds });
+    g.add(frame); const hinge = frame.children.find(c => c.userData.skipBounds) || null;
+    addHit(g, W, H - 0.1, 0.6, 0, H / 2, 0.1, { kind: 'rack', id: r.id });
+    const cableGeo = {}, plug = [], ledItems = [];
+    const addCable = (kind, pts, seg) => { (cableGeo[kind] = cableGeo[kind] || []).push(tubeGeo(pts, cableR(kind), seg)); };
+    const anySw = r.tor || r.torB || r.mgmt, side = W / 2 - 0.074, ports = {};
+    ['A', 'B', 'M'].forEach(k => { const s = r[swKey(k)]; if (s) ports[k] = portPos(s.model, k); });
+    // servers: bay i sits on rack unit 1 + 4i
+    r.bays.forEach((d, i) => {
+      const y0 = uY(bayU(i));
+      if (!d) { if (r.blanks) for (let k = 0; k < 4; k++) { const b = baked('blank', () => blank(1)); b.position.set(0, y0 + k * U, ZFACE); g.add(b); } return; }
+      const Sv = SERVERS[d.model], h = Sv.u * U, pulled = C.pulled() === d.id, tier = d.parts.nic || 0;
+      const ok = online && !d.broken && !(d.buildLeft > 0) && d.setup !== false && !d.off && !d.hung && HSx.powered(st, r, d) && HSx.netOf(st, r, d).up;
+      const opts = { seed: 1, speed: SPEEDS[tier], psu: d.psu, fault: !!d.broken, unpatched: !(d.links || []).some(Boolean) };
+      let s;
+      if (pulled) { s = server(d.model, Object.assign({ internals: true }, opts)); if (s.userData.lid) { s.userData.lid.position.y += 0.16; s.userData.lid.rotation.x = -0.5; } }
+      else if (low) { s = new THREE.Group(); const m = new THREE.Mesh(unitBox, C.M.chassis); m.scale.set(0.44, h - 0.003, Sv.depth); m.position.set(0, h / 2, -Sv.depth / 2); s.add(m); const f = C.plane(0.44, h - 0.003, C.faceMat(d.model), 0, h / 2, 0.002, s); f.userData.skip = true; const ref = serverRef(d.model, tier); s.userData = Object.assign({}, ref); }
+      else s = baked(`srv:${d.model}:${tier}:${d.psu}:${d.broken ? 1 : 0}:${opts.unpatched ? 1 : 0}`, () => server(d.model, opts), { dropStickers: 0.03 });
+      const ref = serverRef(d.model, tier);
+      const sg = new THREE.Group(); sg.userData.dev = d.id; sg.position.set(0, 0, 0); g.add(sg); s.position.set(0, y0, ZFACE); sg.add(s);
+      if (pulled) { sg.userData.dev = null; sg.userData.pull = d.id; sg.position.z = pull.id === d.id ? pull.z : (pull = { id: d.id, z: 0 }).z; }
+      const pz = pulled ? PULL : 0;
+      if (pulled) partTags(sg, d, y0 + h, Sv.depth, r.id);
+      addHit(sg, 0.45, h - 0.004, 0.02, 0, y0 + h / 2, ZFACE + 0.012, { kind: 'server', id: d.id, rack: r.id });
+      addHit(g, 0.45, h - 0.004, 0.02, 0, y0 + h / 2, ZFACE - Sv.depth - 0.012, { kind: 'srvback', id: d.id, rack: r.id });
+      // status lights on the front ear: health and activity
+      const st1 = C.box(0.006, 0.006, 0.003, C.led(d.broken ? '#ff3344' : d.hung ? '#ff3344' : d.buildLeft > 0 || d.setup === false ? '#ffb020' : d.off ? '#3a3d42' : ok ? '#33ff77' : '#ffb020'), 0.232, y0 + h - 0.012, ZFACE + 0.004, sg); st1.userData.glow = 1; st1.userData.skip = true;
+      if (ok) { const a = C.box(0.006, 0.006, 0.003, C.led('#7fe3ff'), 0.232, y0 + h - 0.024, ZFACE + 0.004, sg); a.userData.glow = 1; a.userData.blink = d.id; a.userData.skip = true; }
+      const tag = C.box(0.01, Math.min(h - 0.006, 0.03), 0.003, C.led(HSx.APPS[HSx.cat(d.model).app].color), -0.232, y0 + h / 2, ZFACE + 0.004, sg); tag.userData.skip = true;
+      // rear jacks: each is a target for the crosshair, and each link is a cable down the back
+      ref.nics.forEach((v, j) => {
+        const a = [v.x, y0 + v.y, ZFACE + v.z + pz]; addHit(g, 0.03, 0.024, 0.03, a[0], a[1], ZFACE + v.z - 0.02, { kind: 'jack', id: d.id, rack: r.id, jack: j });
+        const L = (d.links || [])[j]; if (!L || !ports[L.sw] || !ports[L.sw].acc[L.port]) return;
+        const p = ports[L.sw].acc[L.port], si = L.sw === 'B' ? 1 : 0, dir = si ? -1 : 1, ym = uY(MGR_U) + U / 2 + dir * 0.006 + ((L.port % 3) - 1) * 0.002;
+        const bx = side - si * 0.015 + ((L.port % 3) - 1) * 0.004, bz = ZREAR - 0.05 - (L.port % 4) * 0.004, za = Math.min(ZFACE + v.z, ZREAR) - 0.04;
+        addCable(L.ctype, [[a[0], a[1], a[2] - 0.02], [a[0], a[1], za + pz * 0.5], [a[0] + 0.02, a[1] + 0.012, za - 0.008], [bx - 0.02, a[1] + 0.03, bz], [bx, a[1] + 0.07, bz], [bx, ym - 0.08, bz], [bx - 0.02, ym - 0.01, ZREAR - 0.034], [bx - 0.05, ym, ZREAR - 0.03], [p.x + 0.03, ym, ZREAR - 0.03], [p.x, ym + dir * 0.006, ZREAR - 0.034], [p.x, p.y - dir * 0.006, ZREAR - 0.04], [p.x, p.y, ZREAR - 0.014]]);
+        plug.push([a[0], a[1], a[2] - 0.008, 0.012, 0.009, 0.016, L.ctype === 'cat6' ? '#dfe6ea' : '#b9bec4']); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, L.ctype === 'cat6' ? '#dfe6ea' : '#b9bec4']);
+        ledItems.push([p.x + 0.005, p.y + 0.0075, ZREAR - 0.003, 0.003, 0.0016, 0.001, ok ? LED.green : LED.amber]);
+      });
+      // purple management cable
+      const mv = ref.mgmt, ma = [mv.x, y0 + mv.y, ZFACE + mv.z + pz]; addHit(g, 0.026, 0.024, 0.03, ma[0], ma[1], ZFACE + mv.z - 0.02, { kind: 'mjack', id: d.id, rack: r.id });
+      if (d.mg != null && ports.M && ports.M.acc[d.mg]) { const p = ports.M.acc[d.mg], bx = side - 0.03, bz = ZREAR - 0.07, ym = uY(SW_U.M) - 0.02, za = Math.min(ZFACE + mv.z, ZREAR) - 0.04;
+        addCable('mgmt', [[ma[0], ma[1], ma[2] - 0.02], [ma[0], ma[1], za + pz * 0.5], [ma[0] + 0.02, ma[1] + 0.012, za - 0.008], [bx - 0.02, ma[1] + 0.03, bz], [bx, ma[1] + 0.07, bz], [bx, ym - 0.08, bz], [bx - 0.03, ym, ZREAR - 0.03], [p.x + 0.03, ym, ZREAR - 0.03], [p.x, ym + 0.006, ZREAR - 0.034], [p.x, p.y, ZREAR - 0.014]]);
+        plug.push([ma[0], ma[1], ma[2] - 0.008, 0.012, 0.009, 0.016, '#cdb6ff']); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, '#cdb6ff']); }
+      // power cords to the A and B strips
+      if (!low) for (let p = 0; p < d.psu; p++) { const x = -0.18 + p * 0.078 + 0.018, y = y0 + (Sv.u === 1 ? U / 2 : 0.024), z = ZFACE - Sv.depth, sgn = p ? 1 : -1, px = sgn * (W / 2 - 0.052), py = Math.max(0.33, Math.min(1.8, y + 0.02 + (i % 3) * 0.012)), zp = -D / 2 + 0.079;
+        addCable(p ? 'pwrB' : 'pwrA', [[x, y, z - 0.002 + pz], [x, y, z - 0.035 + pz * 0.4], [x + (px - x) * 0.5, y - 0.02, Math.min(z - 0.05, zp - 0.03)], [px, py, zp - 0.04], [px, py, zp]], 14); }
+    });
+    // top of rack, all facing the back: ToR A (primary), cable manager, ToR B (backup), management switch
+    if (anySw) {
+      [39, 40, 41, 42].forEach(u => { const b = baked('blank', () => blank(1)); b.position.set(0, uY(u), ZFACE); g.add(b); });
+      const mgr = baked('mgr', () => { const q = new THREE.Group(), yM = 0; kbox(RAIL, U - 0.001, 0.002, KM.black, 0, yM + U / 2, 0, q); const fg = []; for (let i = 0; i < 17; i++) [0.004, U - 0.005].forEach(y => fg.push([-0.2 + i * 0.025, yM + y, -0.03, 0.004, 0.004, 0.06])); inst(G.box, KM.plastic, fg, q);
+        at(klabel('▲  TOR A  ·  PRIMARY', 0.085, 0.011, { color: '#06222a', bg: '#2ee6ff', px: 256, size: 0.6 }), -0.17, yM + U / 2 + 0.008, -0.003, q, Math.PI); at(klabel('▼  TOR B  ·  BACKUP', 0.085, 0.011, { color: '#2a0620', bg: '#ff3fb4', px: 256, size: 0.6 }), -0.17, yM + U / 2 - 0.008, -0.003, q, Math.PI); return q; });
+      mgr.position.set(0, uY(MGR_U), ZREAR); g.add(mgr);
+      ['A', 'B', 'M'].forEach((k, si) => { const s = r[swKey(k)]; if (!s) { addHit(g, 0.45, U - 0.004, 0.02, 0, uY(SW_U[k]) + U / 2, ZREAR - 0.02, { kind: 'swslot', rack: r.id, sw: k }); return; }
+        const m = baked('sw:' + s.model, () => netSwitch(swModel(s.model), { cables: false, usedList: [], uplinks: [] })); m.rotation.y = Math.PI; m.position.set(0, uY(SW_U[k]), ZREAR); g.add(m);
+        addHit(g, 0.45, U - 0.002, 0.016, 0, uY(SW_U[k]) + U / 2, ZREAR - 0.022, { kind: 'sw', rack: r.id, sw: k });
+        if (s.broken) { const x = C.box(0.44, 0.004, 0.003, C.led('#ff3344'), 0, uY(SW_U[k]) + U - 0.004, ZREAR - 0.004, g); x.userData.skip = true; x.userData.glow = 1; }
+        // uplinks go up through the roof at the back
+        if (k === 'M') { if (s.wired && ports.M.up[0]) { const p = ports.M.up[0], tx = 0.224; addCable('mgmt', [[p.x, p.y, ZREAR - 0.014], [p.x, p.y + 0.004, ZREAR - 0.045], [p.x - 0.03, p.y + 0.02, ZREAR - 0.062], [-tx + 0.01, p.y + 0.03, ZREAR - 0.066], [-tx, uY(43) + 0.01, ZREAR - 0.06], [-tx, H + 0.02, ZREAR - 0.05]], 18); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, '#cdb6ff']); } }
+        else (s.up || []).forEach((u, n) => { if (!u || !ports[k].up[n]) return; const p = ports[k].up[n], tx = 0.2 + si * 0.012 + n * 0.006; addCable(u.ctype, [[p.x, p.y, ZREAR - 0.014], [p.x, p.y + 0.004, ZREAR - 0.045], [p.x - 0.03, p.y + 0.02, ZREAR - 0.062], [-tx + 0.01, p.y + 0.03, ZREAR - 0.066], [-tx, uY(43) + 0.01, ZREAR - 0.06], [-tx, H + 0.02, ZREAR - 0.05]], 18); plug.push([p.x, p.y, ZREAR - 0.012, 0.012, 0.009, 0.016, '#b9bec4']);
+          ledItems.push([p.x, p.y + 0.009, ZREAR - 0.003, 0.004, 0.0016, 0.001, HSx.swUp(st, r, k) ? LED.cyan : LED.amber]); });
+      });
+    } else addHit(g, 0.45, U * 4, 0.02, 0, uY(39) + U * 2, ZREAR - 0.02, { kind: 'swslot', rack: r.id, sw: 'A' });
+    // one merged mesh per cable colour, one instanced mesh for plug heads, one for port lights
+    const colOf = k => ({ pwrA: '#17191c', pwrB: '#5d636b' }[k] || CABLE[k] || '#2f6fd6');
+    Object.keys(cableGeo).forEach(k => { const geo = cableGeo[k].length > 1 ? mergeGeometries(cableGeo[k], false) : cableGeo[k][0]; cableGeo[k].forEach(x => x !== geo && x.dispose()); const m = new THREE.Mesh(geo, paint(colOf(k), { roughness: 0.5 })); m.userData.skip = true; g.add(m); });
+    if (plug.length) leds(plug, g).userData.skip = true;
+    if (ledItems.length) leds(ledItems, g).userData.skip = true;
+    // status bar on the roof edge, soft shadow, floating label
+    const top = C.box(0.2, 0.012, 0.03, C.led(r.hot ? '#ff3344' : online ? '#33ff77' : '#ffb020'), 0, H + 0.006, D / 2 - 0.05, g); top.userData.glow = 2; top.userData.skip = true;
+    const cs = C.plane(W + 0.5, D + 0.5, C.M.contact, 0, 0.006, 0, g); cs.rotation.x = -Math.PI / 2; cs.userData.skip = true;
+    const lab = C.label(r.label, online ? '#7ad7a0' : '#ffcf73', 160, 56, 30); lab.position.set(0, H + 0.25, D / 2 - 0.1); lab.scale.set(0.34, 0.12, 1); g.add(lab);
+    // far version: once you walk away the insides are swapped for a few flat boxes (the cabinet itself stays)
+    const keep = new Set([top, cs, lab]), detail = g.children.filter(c => !keep.has(c) && !c.userData.hit);
+    scene.add(g); C.fxRack(r, g);
+    const far = farRack(r); far.visible = false; g.add(far);
+    world.racks[r.id] = { g, sig: rackSig(r), top, hinge, detail, far, near: true };
+    lodOne(world.racks[r.id], C.eye());
+  }
+  const farBody = paint('#16181b', { roughness: 0.7 }), farSw = paint('#2c3036', { roughness: 0.6 }), farCab = paint('#27405f', { roughness: 0.6 });
+  function farRack(r) {
+    const t = new THREE.Group(), bx = (w, h, d, m, x, y, z) => { const o = new THREE.Mesh(unitBox, m); o.scale.set(w, h, d); o.position.set(x, y, z); t.add(o); return o; };
+    [-1, 1].forEach(sx => bx(0.02, H, D, farBody, sx * (W / 2 - 0.01), H / 2, 0)); bx(W, 0.03, D, farBody, 0, H - 0.015, 0); bx(W, 0.06, D, farBody, 0, 0.03, 0); [-1, 1].forEach(sx => [ZFACE + 0.01, ZREAR - 0.01].forEach(z => bx(0.02, H - 0.1, 0.02, farSw, sx * 0.235, H / 2, z)));
+    r.bays.forEach((d, i) => { if (!d) return; const Sv = SERVERS[d.model], h = Sv.u * U, y0 = uY(1 + i * 4);
+      bx(0.44, h - 0.003, Sv.depth, farBody, 0, y0 + h / 2, ZFACE - Sv.depth / 2); const f = C.plane(0.44, h - 0.003, C.faceMat(d.model), 0, y0 + h / 2, ZFACE + 0.002, t); f.userData.skip = true; });
+    [['tor', 'A'], ['torB', 'B'], ['mgmt', 'M']].forEach(([key, k]) => { if (r[key]) bx(0.44, U - 0.004, 0.36, farSw, 0, uY(SW_U[k]) + U / 2, ZREAR + 0.18); });
+    if (r.bays.some(d => d && (d.links || []).some(L => L))) bx(0.05, uY(39) - 0.2, 0.03, farCab, W / 2 - 0.074, (uY(39) + 0.2) / 2, ZREAR - 0.05);
+    const b = bake(t, { shadow: false }); b.children.forEach(m => { m.userData.baked = false; }); return b;
+  }
+  function lodOne(w, eye) { if (!w.far) return; const dx = w.g.position.x - eye.x, dz = w.g.position.z - eye.z, d2 = dx * dx + dz * dz, lim = [4.5, 6, 7.5][C.gq()] + (w.near ? 1 : 0);
+    const near = d2 < lim * lim; if (near === w.near && w.far.visible === !near) return; w.near = near; w.far.visible = !near; w.detail.forEach(c => { c.visible = near; }); C.shadowDirty(); }
+  /** Full detail for the racks around you, a cheap stand-in for the rest. */
+  function tickLod() { const eye = C.eye(); Object.values(world.racks).forEach(w => lodOne(w, eye)); }
+  const refCache = {};
+  function serverRef(model, tier) { const k = model + ':' + tier; if (!refCache[k]) { const s = server(model, { seed: 1, speed: SPEEDS[tier] }); refCache[k] = { nics: s.userData.nics.map(v => v.clone()), mgmt: s.userData.mgmt.clone() }; } return refCache[k]; }
+
+  /** Which port of a switch is the crosshair on? point is in world space. Returns {i, up} or null. */
+  function portAtPoint(r, k, point) {
+    const w = world.racks[r.id], s = r[swKey(k)]; if (!w || !s) return null; const p = w.g.worldToLocal(point.clone()), P = portPos(s.model, k); let best = null, bd = 0.011;
+    P.acc.forEach((q, i) => { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = { i, up: false, pos: q }; } });
+    if (k !== 'M') P.up.forEach((q, i) => { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd + 0.004) { bd = d; best = { i, up: true, pos: q }; } });
+    return best;
+  }
+  const hl = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.014, 0.004), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.75, depthTest: false })); hl.visible = false; hl.renderOrder = 5; scene.add(hl);
+  function highlight(r, pos) { if (!r || !pos) { hl.visible = false; return; } const w = world.racks[r.id]; if (!w) { hl.visible = false; return; } hl.position.copy(w.g.localToWorld(pos.clone().setZ(pos.z - 0.012))); hl.quaternion.copy(w.g.quaternion); hl.visible = true; }
+
+
+  // ---------------------------------------------------------------- plant (indoors and in the yard)
+  const X0 = -C.ROOM.x, DOOR = { z0: 10.45, z1: 11.75, h: 2.25 };
+  const YARD_Z0 = { garage: -5, warehouse: -9, hall: -11.5 }, YARD_X0 = X0 - 13.5;
+  const rank = (x, kind) => S().infra.filter(q => q.site === x.site && q.kind === kind).indexOf(x);
+  const TXPOS = { A: new THREE.Vector3(X0 - 2.3, 0, 3.4), B: new THREE.Vector3(X0 - 2.3, 0, 0.4) }, SWGPOS = { A: new THREE.Vector3(X0 - 0.95, 0, 8.3), B: new THREE.Vector3(X0 - 0.95, 0, 5.9) };
+  const TANKPOS = new THREE.Vector3(X0 - 2.6, 0, -2.8), BENCHPOS = new THREE.Vector3(3.6, 0, 11.0), MGMTPOS = new THREE.Vector3(9.7, 0, -10.75), TOTEPOS = new THREE.Vector3(C.VANPOS.x + 3.1, 0, 10.2);
+  function infraPos(x) {
+    if (x.kind === 'gen') { const k = Math.max(0, rank(x, 'gen')), rows = Math.max(1, Math.floor((8 - YARD_Z0[x.site]) / 3.3)); return new THREE.Vector3(X0 - 5.4 - Math.floor(k / rows) * 2.7, 0, 8 - (k % rows) * 3.3); }
+    if (x.kind === 'heat') { const k = Math.max(0, rank(x, 'heat')), rows = Math.max(1, Math.floor((8 - YARD_Z0[x.site]) / 3.8)); return new THREE.Vector3(X0 - 10.6 - Math.floor(k / rows) * 3.2, 0, 8 - (k % rows) * 3.8); }
+    return (x.kind === 'cool' ? C.eastPos : C.westPos)(x.spot);
+  }
+  const outdoor = x => x.kind === 'gen' || x.kind === 'heat';
+  function infraSig(x) { return [x.model, x.broken, x.tripped, x.out, x.state, x.fuel < 0.2, x.filter < 0.3, (x.charge * 10) | 0, x.side, x.wired, x.pipe, ((x.wear || 0) * 4) | 0, outdoor(x) ? rank(x, x.kind) : 0].join(); }
+  function makeInfra(x) {
+    const m = x.model;
+    if (x.kind === 'ups') return PLANT.ups(m, { state: x.broken ? 'fault' : 'on' });
+    if (x.kind === 'gen') return PLANT.generator(m, { state: x.state === 'run' ? 'run' : 'off' });
+    if (x.kind === 'solar') return PLANT.solar({}); if (x.kind === 'battery') return PLANT.batteryBank({ charge: x.charge });
+    if (x.kind === 'heat') { if (m === 'ct1') return YARD.coolingTower({}); const c = YARD.chiller({}); if (m === 'cond1') c.scale.setScalar(0.5); const q = new THREE.Group(); q.add(c); return q; }
+    const cls = HSx.cat(m).cls; return cls === 'Immersion' ? PLANT.immersion({}) : cls === 'Liquid' ? PLANT.cdu({}) : cls === 'In-row' ? PLANT.inRow({}) : PLANT.airHandler(m, {});
+  }
+  const infraKey = x => x.kind === 'gen' ? `gen:${x.model}:${x.state === 'run' ? 1 : 0}` : x.kind === 'ups' ? `ups:${x.model}:${x.broken ? 1 : 0}` : x.kind === 'battery' ? `batt:${Math.round((x.charge || 0) * 4)}` : `${x.kind}:${x.model}`;
+  const box3 = new THREE.Box3(), size3 = new THREE.Vector3();
+  function buildInfra(x) {
+    const st = S(); C.drop((world.infra[x.id] || {}).g);
+    const g = new THREE.Group(), c = HSx.cat(x.model); g.position.copy(infraPos(x)); g.rotation.y = x.kind === 'cool' ? -Math.PI / 2 : Math.PI / 2;
+    const bad = x.broken || x.tripped || x.out;
+    const body = baked(infraKey(x), () => makeInfra(x)); g.add(body);
+    box3.setFromObject(body); box3.getSize(size3); const hx = Math.max(0.3, size3.x / 2), hz = Math.max(0.3, size3.z / 2), hy = Math.max(0.6, size3.y);
+    addHit(g, size3.x, hy, size3.z, 0, hy / 2, 0, { kind: x.kind, id: x.id });
+    if (outdoor(x)) { const pad = C.box(size3.x + 0.5, 0.12, size3.z + 0.5, padMat, 0, 0.0, 0, g); pad.userData.skip = true; pad.receiveShadow = true; body.position.y = 0.06; }
+    // status light and name
+    const lamp = C.box(0.14, 0.05, 0.05, C.led(x.broken ? '#ff5767' : x.tripped || x.out ? '#ffb020' : x.kind === 'gen' ? (x.state === 'run' ? '#33ff77' : x.state === 'starting' ? '#ffb020' : '#3a3d42') : x.kind === 'cool' && (x.filter < 0.3 || !x.pipe) ? '#ffb020' : x.kind === 'ups' && x.wired === false ? '#ffb020' : (x.wear || 0) > 0.7 ? '#ffb020' : '#33ff77'), 0, hy + 0.06, 0, g); lamp.userData.skip = true; lamp.userData.glow = 2;
+    if (x.kind === 'cool' && x.pipe) [-0.12, 0.12].forEach((dx, k) => { const p = cyl(0.035, 0.035, C.ROOM.h - hy, k ? C.M.pipeR : C.M.pipeB, dx, hy + (C.ROOM.h - hy) / 2, -hz + 0.15, g); p.userData.skip = true; });
+    const short = { ups: 'UPS ' + (x.side || 'A') + ' ', gen: x.model === 'gen3' ? 'REACTOR ' : 'GEN ', cool: c.cls ? c.cls.toUpperCase() + ' ' : '', solar: 'SOLAR ', battery: 'BATTERY ', heat: x.model === 'ct1' ? 'TOWER ' : x.model === 'ch1' ? 'CHILLER ' : 'CONDENSER ' }[x.kind] + x.id;
+    const lab = C.label(short, bad ? '#ff8a96' : '#c9d2dc', 260, 56, 26); lab.position.set(0, hy + 0.45, 0); lab.scale.set(0.8, 0.17, 1); g.add(lab);
+    scene.add(g); const rot = []; g.traverse(o => { if (o.userData.isRotor) rot.push(o); });
+    world.infra[x.id] = { g, sig: infraSig(x), rot, half: g.rotation.y ? [hz, hx] : [hx, hz] };
+    if (C.gq() >= 1) C.shadowTag(g);
+  }
+  const padMat = new THREE.MeshStandardMaterial({ color: '#9a9c9b', roughness: 0.95 }), gravelMat = new THREE.MeshStandardMaterial({ color: '#6f6c66', roughness: 1 }), asphaltMat = new THREE.MeshStandardMaterial({ color: '#8c8d8b', roughness: 0.95 });
+  const fenceMat = new THREE.MeshBasicMaterial({ color: '#aeb6bd', transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false }), postMat = new THREE.MeshStandardMaterial({ color: '#8d949b', metalness: 0.7, roughness: 0.4 });
+  const conduitMat = new THREE.MeshStandardMaterial({ color: '#d9822b', roughness: 0.6 }), greyPipe = new THREE.MeshStandardMaterial({ color: '#7b8087', metalness: 0.6, roughness: 0.4 });
+
+  // ---------------------------------------------------------------- the yard
+  let yardG = null, yardSig = '', yardLights = [];
+  function yardSigOf() { const st = S(), Sx = st.sites[C.curSite()]; return C.curSite() + JSON.stringify(['A', 'B'].map(k => { const d = Sx.pw[k]; return [d.tx, d.ats, d.pos, d.run, d.trip, d.bk]; })) + Math.round((Sx.tank || 0) * 5) + (Sx.truck ? 'T' : '') + st.infra.filter(x => x.site === C.curSite() && outdoor(x)).map(x => x.id).join() + (Sx.gear.mgmtcore ? 'm' : '') + (st.orders || []).filter(o => o.site === C.curSite() && st.t >= o.readyAt).map(o => o.id).join() + st.shelves; }
+  function line(pts, r, mat, parent) { for (let i = 1; i < pts.length; i++) { const a = new THREE.Vector3(...pts[i - 1]), b = new THREE.Vector3(...pts[i]), L = a.distanceTo(b); if (L < 0.001) continue; const m = new THREE.Mesh(G.cyl, mat); m.scale.set(r, L, r); m.position.copy(a).add(b).multiplyScalar(0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize()); m.userData.skip = true; parent.add(m); const j = new THREE.Mesh(G.sph, mat); j.scale.setScalar(r); j.position.copy(b); j.userData.skip = true; parent.add(j); } }
+  function buildYard() {
+    const st = S(), site = C.curSite(), Sx = st.sites[site], z0 = YARD_Z0[site], z1 = 12, zc = (z0 + z1) / 2, zl = z1 - z0, xw = X0 - YARD_X0, xc = (X0 + YARD_X0) / 2;
+    if (yardG) { C.drop(yardG); yardLights.forEach(l => scene.remove(l)); yardLights = []; }
+    const g = yardG = new THREE.Group(); yardSig = yardSigOf();
+    // ground: a wide gravel field with the concrete yard slab on it, fence all round
+    const gr = C.plane(60, 60, gravelMat, xc - 12, -0.02, 0, g); gr.rotation.x = -Math.PI / 2; gr.userData.skip = true; gr.receiveShadow = true;
+    const slab = C.box(xw, 0.06, zl, asphaltMat, xc, -0.025, zc, g); slab.userData.skip = true; slab.receiveShadow = true;
+    const fence = (x1, za, x2, zb) => { const L = Math.hypot(x2 - x1, zb - za), m = C.plane(L, 2.2, fenceMat, (x1 + x2) / 2, 1.1, (za + zb) / 2, g); m.rotation.y = Math.atan2(-(zb - za), x2 - x1); m.userData.skip = true;
+      const n = Math.max(1, Math.round(L / 2.4)); for (let i = 0; i <= n; i++) { const p = C.box(0.05, 2.3, 0.05, postMat, x1 + (x2 - x1) * i / n, 1.15, za + (zb - za) * i / n, g); p.userData.skip = true; }
+      [0.08, 2.2].forEach(y => { const rail = C.box(L, 0.035, 0.035, postMat, (x1 + x2) / 2, y, (za + zb) / 2, g); rail.rotation.y = m.rotation.y; rail.userData.skip = true; }); };
+    fence(YARD_X0, z0, X0, z0); fence(YARD_X0, z0, YARD_X0, z1); fence(YARD_X0, z1, X0, z1);
+    // the door through the west wall, with its sign on both sides
+    [[-1, 'YARD · POWER + COOLING'], [1, 'BACK INSIDE']].forEach(([s, txt]) => { const lb = C.label(txt, '#ffd36a', 420, 64, 28); lb.position.set(X0 - s * 0.35 * -1 * -1, DOOR.h + 0.35, (DOOR.z0 + DOOR.z1) / 2); lb.position.x = X0 + (s < 0 ? 0.4 : -0.4); lb.scale.set(1.5, 0.23, 1); g.add(lb); });
+    [DOOR.z0, DOOR.z1].forEach(z => C.box(0.36, DOOR.h, 0.08, postMat, X0, DOOR.h / 2, z, g).userData.skip = true); C.box(0.36, 0.08, DOOR.z1 - DOOR.z0, postMat, X0, DOOR.h, (DOOR.z0 + DOOR.z1) / 2, g).userData.skip = true;
+    // utility transformers on pads, switchgear line-ups with the transfer lever, runs between them
+    ['A', 'B'].forEach(k => { const sd = Sx.pw[k], tp = TXPOS[k], sp = SWGPOS[k];
+      const pad = C.box(2.6, 0.12, 2.4, padMat, tp.x, 0, tp.z, g); pad.userData.skip = true;
+      if (sd.tx >= 0) { const t = baked('tx:' + k + Math.min(sd.tx, 3), () => { const q = YARD.transformer({ label: 'TX-' + k }); q.scale.setScalar(0.8 + sd.tx * 0.12); const w = new THREE.Group(); w.add(q); return w; }); t.position.set(tp.x, 0.06, tp.z); t.rotation.y = Math.PI / 2; g.add(t); addHit(g, 2.0, 2.0, 2.0, tp.x, 1.0, tp.z, { kind: 'tx', side: k }); }
+      else { const lb = C.label('PAD ' + k + ' · NO TRANSFORMER', '#9aa5b1', 420, 64, 26); lb.position.set(tp.x, 0.9, tp.z); lb.scale.set(1.5, 0.23, 1); g.add(lb); addHit(g, 2.4, 0.5, 2.2, tp.x, 0.3, tp.z, { kind: 'tx', side: k }); }
+      if (sd.tx >= 0 || k === 'A') { const sgk = baked(`swg:${k}:${sd.ats ? 1 : 0}:${sd.pos}:${sd.bk.util}:${sd.bk.gen}`, () => YARD.switchgear({ side: k, auto: sd.ats, onGen: sd.pos === 'gen', sections: [['UTILITY ' + k, HSx.BREAKERS[sd.bk.util] ? HSx.BREAKERS[sd.bk.util].a + ' A' : '800 A'], ['TRANSFER', sd.ats ? 'AUTO' : 'MANUAL'], ['GENERATOR', HSx.BREAKERS[sd.bk.gen] ? HSx.BREAKERS[sd.bk.gen].a + ' A' : '800 A']] })); sgk.position.set(sp.x, 0.02, sp.z); sgk.rotation.y = -Math.PI / 2; g.add(sgk);
+        box3.setFromObject(sgk); box3.getSize(size3); addHit(g, size3.x, size3.y, size3.z, sp.x - 0.0, size3.y / 2, sp.z, { kind: 'swg', side: k });
+        const trip = sd.trip.util || sd.trip.gen, lamp = C.box(0.1, 0.1, 0.1, C.led(trip ? '#ff3344' : sd.in ? '#33ff77' : '#ffb020'), sp.x, size3.y + 0.12, sp.z, g); lamp.userData.skip = true; lamp.userData.glow = 2;
+        const lb = C.label(`SWITCHGEAR ${k} · ${sd.pos === 'gen' ? 'ON GENERATOR' : 'ON UTILITY'}${sd.ats ? ' · AUTO' : ''}`, trip ? '#ff8a96' : sd.pos === 'gen' ? '#ffcf73' : '#c9d2dc', 520, 64, 26); lb.position.set(sp.x - 0.3, size3.y + 0.5, sp.z); lb.scale.set(1.9, 0.23, 1); g.add(lb); }
+      if (sd.tx >= 0 && sd.run.tx) line([[tp.x, 0.25, tp.z + 1.0], [tp.x, 0.25, sp.z - 1.4], [sp.x - 0.3, 0.25, sp.z - 1.4], [sp.x - 0.3, 0.25, sp.z - 0.9]], 0.06, greyPipe, g);
+      if (sd.run.gen) st.infra.filter(x => x.site === site && x.kind === 'gen').forEach(x => { const p = infraPos(x), off = k === 'A' ? 0 : 0.18; line([[p.x + 1.0, 0.2 + off, p.z], [X0 - 3.6 - off, 0.2 + off, p.z], [X0 - 3.6 - off, 0.2 + off, sp.z], [sp.x - 0.5, 0.2 + off, sp.z]], 0.045, conduitMat, g); });
+    });
+    // fuel tank, fuel line and (when ordered) the tanker
+    const tank = baked('tank:' + Math.round((Sx.tank || 0) * 5), () => YARD.fuelTank({ fuel: Sx.tank || 0 })); tank.position.copy(TANKPOS); tank.position.y = 0.06; g.add(tank); C.box(3.2, 0.12, 2.2, padMat, TANKPOS.x, 0, TANKPOS.z, g).userData.skip = true;
+    box3.setFromObject(tank); box3.getSize(size3); addHit(g, size3.x, size3.y, size3.z, TANKPOS.x, size3.y / 2, TANKPOS.z, { kind: 'tank' });
+    { const lb = C.label(`FUEL ${Math.round((Sx.tank || 0) * 100)}%${Sx.truck ? ' · TRUCK COMING' : ''}`, (Sx.tank || 0) < 0.2 ? '#ff8a96' : '#c9d2dc', 380, 64, 26); lb.position.set(TANKPOS.x, size3.y + 0.5, TANKPOS.z); lb.scale.set(1.3, 0.22, 1); g.add(lb); }
+    if (Sx.truck) { const t = baked('van', () => SITE.van()); t.position.set(X0 - 6.5, 0, z0 + 1.6); t.rotation.y = Math.PI / 2; g.add(t); }
+    // chilled-water headers from the heat rejection units to the building
+    const heats = st.infra.filter(x => x.site === site && x.kind === 'heat'); if (heats.length) { const zs = heats.map(x => infraPos(x).z), zmin = Math.min(...zs); [0, 1].forEach(k => { const x = X0 - 8.6 + k * 0.22, y = 0.35 + k * 0.0; line([[x, y, zmin], [x, y, 9.7 - k * 0.22], [X0 + 0.1, y, 9.7 - k * 0.22]], 0.07, k ? C.M.pipeR : C.M.pipeB, g); heats.forEach(h => { const p = infraPos(h); line([[p.x + 0.9, y, p.z + (k ? 0.2 : -0.2)], [x, y, p.z + (k ? 0.2 : -0.2)]], 0.05, k ? C.M.pipeR : C.M.pipeB, g); }); }); }
+    // management core at the NOC wall, the spares bench by the dock, delivered parts totes
+    if (Sx.gear.mgmtcore) { const q = new THREE.Group(); q.position.copy(MGMTPOS); C.box(0.62, 1.1, 0.5, C.M.frame, 0, 0.55, 0, q).userData.skip = true; const sw2 = baked('sw:mgmt1', () => netSwitch('mgmt1', { cables: false, usedList: [], uplinks: [] })); sw2.position.set(0, 0.8, 0.26); q.add(sw2); const sw3 = baked('sw:mgmt1', () => netSwitch('mgmt1', { cables: false, usedList: [], uplinks: [] })); sw3.position.set(0, 0.7, 0.26); q.add(sw3);
+      C.box(0.5, 0.03, 0.01, C.led('#9b5cf0'), 0, 1.0, 0.255, q).userData.skip = true; const lb = C.label('MANAGEMENT CORE', '#cdb6ff', 380, 64, 26); lb.position.set(0, 1.45, 0); lb.scale.set(1.0, 0.17, 1); q.add(lb); g.add(q); addHit(g, 0.62, 1.1, 0.5, MGMTPOS.x, 0.55, MGMTPOS.z, { kind: 'mgmtcore' }); }
+    { const b = baked('bench', () => SITE.partsBench()); b.position.copy(BENCHPOS); b.rotation.y = Math.PI; g.add(b); box3.setFromObject(b); box3.getSize(size3); addHit(g, size3.x, Math.min(2.1, size3.y), size3.z, BENCHPOS.x, Math.min(2.1, size3.y) / 2, BENCHPOS.z, { kind: 'bench' }); benchHalf = [size3.x / 2, size3.z / 2];
+      const lb = C.label(`SPARES · ${HSx.spareCount(st)}/${st.shelves * HSx.SHELF_PARTS}`, '#c9d2dc', 380, 64, 26); lb.position.set(BENCHPOS.x, 2.45, BENCHPOS.z - 0.2); lb.scale.set(1.2, 0.2, 1); g.add(lb); }
+    (st.orders || []).filter(o => o.site === site && st.t >= o.readyAt).forEach((o, i) => { const q = new THREE.Group(); q.position.set(TOTEPOS.x + (i % 3) * 0.7, 0, TOTEPOS.z - Math.floor(i / 3) * 0.6); rbox(0.55, 0.32, 0.38, 0.02, paint('#1c6fd0', { roughness: 0.5 }), 0, 0.16, 0, q); rbox(0.57, 0.04, 0.4, 0.01, paint('#f2c230', { roughness: 0.5 }), 0, 0.33, 0, q); q.traverse(m => { m.userData.skip = true; });
+      const lb = C.label(`${o.n} x ${HSx.PARTS[o.slot][o.tier].n}`.toUpperCase().slice(0, 26), '#ffd36a', 380, 64, 26); lb.position.set(0, 0.62, 0); lb.scale.set(0.9, 0.15, 1); q.add(lb); g.add(q); addHit(g, 0.57, 0.36, 0.4, q.position.x, 0.18, q.position.z, { kind: 'tote', id: o.id }); });
+    // yard lights on poles
+    [[X0 - 4, zc + 3], [X0 - 10, zc - 1]].forEach(([x, z]) => { C.box(0.08, 4.2, 0.08, postMat, x, 2.1, z, g).userData.skip = true; C.box(0.5, 0.06, 0.2, C.led('#fff3d6'), x, 4.2, z, g).userData.skip = true; const l = new THREE.PointLight('#fff1d0', 26, 20, 1.6); l.position.set(x, 4.0, z); scene.add(l); yardLights.push(l); });
+    scene.add(g); if (C.gq() >= 1) C.shadowTag(g);
+  }
+  let benchHalf = [1.6, 0.5];
+  function syncYard() { if (!yardG || yardSig !== yardSigOf()) buildYard(); }
+  /** Things you cannot walk through, beyond the racks: [x, z, halfX, halfZ]. */
+  function solids() {
+    const st = S(), site = C.curSite(), Sx = st.sites[site], out = [];
+    st.infra.filter(x => x.site === site).forEach(x => { const p = infraPos(x), w = world.infra[x.id], h = (w && w.half) || [0.6, 1.2]; out.push([p.x, p.z, h[0], h[1]]); });
+    ['A', 'B'].forEach(k => { if (Sx.pw[k].tx >= 0) out.push([TXPOS[k].x, TXPOS[k].z, 1.0, 1.0]); if (Sx.pw[k].tx >= 0 || k === 'A') out.push([SWGPOS[k].x, SWGPOS[k].z, 0.5, 1.2]); });
+    out.push([TANKPOS.x, TANKPOS.z, 1.4, 0.9], [BENCHPOS.x, BENCHPOS.z, benchHalf[0], benchHalf[1]]); if (Sx.gear.mgmtcore) out.push([MGMTPOS.x, MGMTPOS.z, 0.32, 0.26]);
+    return out;
+  }
+  /** Keeps a position inside the building or the fenced yard, with the doorway between them. */
+  function bounds(p) {
+    const R = C.ROOM, z0 = YARD_Z0[C.curSite()];
+    if (p.x > X0 + 0.5) { p.x = Math.min(R.x - 0.5, p.x); p.z = Math.max(-R.z + 0.7, Math.min(R.z - 0.5, p.z)); }
+    else if (p.x < X0 - 0.5) { p.x = Math.max(YARD_X0 + 0.5, p.x); p.z = Math.max(z0 + 0.5, Math.min(11.5, p.z)); }
+    else if (p.z > DOOR.z0 + 0.3 && p.z < DOOR.z1 - 0.3) { p.z = Math.max(DOOR.z0 + 0.32, Math.min(DOOR.z1 - 0.32, p.z)); }
+    else p.x = p.x >= X0 ? X0 + 0.5 : X0 - 0.5;
+  }
+  /** The west wall with a doorway cut into it. */
+  function buildWestWall(wallMat) { const R = C.ROOM; [[-R.z, DOOR.z0], [DOOR.z1, R.z]].forEach(([a, b]) => C.box(0.3, R.h, b - a, wallMat, X0, R.h / 2, (a + b) / 2)); C.box(0.3, R.h - DOOR.h, DOOR.z1 - DOOR.z0, wallMat, X0, DOOR.h + (R.h - DOOR.h) / 2, (DOOR.z0 + DOOR.z1) / 2); }
+
+  // ---------------------------------------------------------------- busways, tap boxes and feeders
+  let busG = null;
+  const busMat = { A: paint('#c62828', { roughness: 0.5 }), B: paint('#1e63d0', { roughness: 0.5 }) }, busBody = new THREE.MeshStandardMaterial({ color: '#c9ced3', metalness: 0.7, roughness: 0.35 });
+  const backOf = zid => -HSx.ROW_FACE[C.zoneOf(zid).row];
+  const busZ = (zid, k) => C.zZ(zid) + backOf(zid) * (0.34 + (k === 'B' ? 0.17 : 0)), BUS_Y = 2.36;
+  function buildBus() {
+    const st = S(), site = C.curSite(); if (busG) C.drop(busG); const g = busG = new THREE.Group();
+    Object.keys(st.bus || {}).forEach(key => { const [zid, k] = key.split(':'), z = C.zoneOf(zid); if (!z || z.site !== site) return; const sp = C.rowSpan(zid, 0, z.max), bz = busZ(zid, k), u = HSx.infra(st, st.bus[key].ups);
+      const bar = C.box(sp.len + 0.4, 0.085, 0.13, busBody, sp.x, BUS_Y, bz, g); bar.userData.skip = true; C.box(sp.len + 0.4, 0.02, 0.134, busMat[k], sp.x, BUS_Y + 0.02, bz, g).userData.skip = true;
+      for (let x = sp.x - sp.len / 2; x <= sp.x + sp.len / 2 + 0.01; x += 1.8) C.box(0.012, C.ROOM.h - BUS_Y, 0.012, postMat, x, BUS_Y + (C.ROOM.h - BUS_Y) / 2, bz, g).userData.skip = true;
+      addHit(g, sp.len + 0.4, 0.12, 0.16, sp.x, BUS_Y, bz, { kind: 'bus', zone: zid, side: k });
+      const lb = C.label(`BUSWAY ${k} · ${zid}${u ? ' · ' + u.id : ''}`, k === 'A' ? '#ff9a9a' : '#9cc4ff', 380, 64, 26); lb.position.set(sp.x - sp.len / 2 - 0.1, BUS_Y + 0.22, bz); lb.scale.set(0.9, 0.15, 1); g.add(lb);
+      if (u) { const p = infraPos(u); line([[sp.x - sp.len / 2 - 0.2, BUS_Y, bz], [p.x + 0.9, BUS_Y, bz], [p.x + 0.9, BUS_Y, p.z], [p.x + 0.5, BUS_Y, p.z], [p.x + 0.5, 1.9, p.z]], 0.03, busBody, g); }
+    });
+    st.racks.filter(r => r.site === site).forEach(r => ['A', 'B'].forEach((k, i) => { if (!r.feeds[i]) return; const bz = busZ(r.zone, k), x = C.slotX(r.slot, r.zone) + (i ? 0.1 : -0.1) * r.face * -1, t = (r.taps || {})[k], live = HSx.feedLive(st, r, i);
+      const tb = C.box(0.16, 0.2, 0.12, busBody, x, BUS_Y - 0.13, bz, g); tb.userData.skip = true; C.box(0.16, 0.03, 0.124, busMat[k], x, BUS_Y - 0.05, bz, g).userData.skip = true;
+      const l = C.box(0.03, 0.03, 0.01, C.led(t && t.trip ? '#ff3344' : live ? '#33ff77' : '#ffb020'), x, BUS_Y - 0.16, bz - backOf(r.zone) * 0.065, g); l.userData.skip = true; l.userData.glow = 1;
+      addHit(g, 0.18, 0.22, 0.14, x, BUS_Y - 0.13, bz, { kind: 'tap', rack: r.id, side: k });
+      const rz = C.zZ(r.zone) + backOf(r.zone) * (D / 2 - 0.105), rx = C.slotX(r.slot, r.zone) + (i ? 1 : -1) * r.face * (W / 2 - 0.08);
+      const m = new THREE.Mesh(tubeGeo([[x, BUS_Y - 0.23, bz], [x, BUS_Y - 0.3, bz], [rx, H + 0.16, rz], [rx, H - 0.02, rz]], 0.012, 12), paint(k === 'A' ? '#17191c' : '#1f3f8f', { roughness: 0.6 })); m.userData.skip = true; g.add(m); }));
+    // merge the plain parts so a long row of tap boxes costs a few draws, not hundreds
+    const tmp = new THREE.Group(); g.children.slice().forEach(c => { if (c.isMesh && !c.userData.hit && !c.userData.glow) tmp.add(c); });
+    if (tmp.children.length) { const src = tmp.children.map(c => c.geometry), bk = bake(tmp, { shadow: false }); bk.children.forEach(m => { m.userData.baked = false; }); src.forEach(x => { if (x !== unitBox && !Object.values(G).includes(x)) x.dispose(); }); g.add(bk); }
+    scene.add(g);
+  }
+  function tickRotors(dt) { const st = S(); st.infra.forEach(x => { const w = world.infra[x.id]; if (!w || !w.rot || !w.rot.length) return; const sp = x.broken ? 0 : x.kind === 'gen' ? (x.state === 'run' ? 14 : 0) : x.kind === 'cool' ? 3 + 9 * Math.min(1, (x.heat || 0) / Math.max(1, x.cap || 1)) : x.kind === 'heat' ? 3 + 8 * Math.min(1, (st.sites[x.site].heatLoad || 0) / Math.max(1, st.sites[x.site].heatCap || 1)) : 4; w.rot.forEach(r => { r.rotation.z += dt * sp; }); }); }
+
+  return { rackSig, buildRack, tickLod, portAtPoint, highlight, addHit, PULL, tickPull, infraPos, infraSig, buildInfra, syncYard, buildYard, solids, bounds, buildWestWall, buildBus, tickRotors, busZ, BUS_Y, backOf, DOOR, X0, TXPOS, SWGPOS, TANKPOS, MGMTPOS, BENCHPOS };
+}

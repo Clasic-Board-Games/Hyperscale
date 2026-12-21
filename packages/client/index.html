@@ -50,6 +50,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 #mode{top:64px;left:50%;transform:translateX(-50%);padding:9px 16px;border-radius:12px;background:#2a1d00f0;border:1px solid var(--am);color:#ffe3ad;font-weight:700;display:none}
 .overlay{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;background:#03060bb8;backdrop-filter:blur(3px)}
 .overlay.show{display:flex}
+.overlay.side{justify-content:flex-start;background:transparent;backdrop-filter:none;pointer-events:none}.overlay.side .sheet{pointer-events:auto;width:min(440px,96vw);margin-left:12px}
 .sheet{width:min(980px,96vw);max-height:92vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px 22px;box-shadow:0 30px 80px #000a}
 .sheet h2{margin:0 0 4px;font-size:26px}.sheet .sub{color:var(--mut);margin:0 0 14px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
@@ -143,6 +144,8 @@ input{font:600 14px Inter}
         <div class="row" style="margin-top:8px">
           <label for="voice-sel">Voice</label>
           <select id="voice-sel"><option value="all">Whole crew</option><option value="prox">Proximity (closer is louder)</option></select>
+          <label for="fo-sel">Backup switches</label>
+          <select id="fo-sel"><option value="standby" selected>Backup takes over after a few seconds</option><option value="share">Both share the load (double speed, half if one dies)</option></select>
           <label for="spend-sel">Spending cap</label>
           <select id="spend-sel"><option value="none">Anyone, any amount</option><option value="cap" selected>Over $10K needs Finance OK</option></select>
         </div>

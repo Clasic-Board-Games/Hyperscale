@@ -437,9 +437,12 @@ describe('true 42U racks', () => {
     expect(HS.usedU(r)).toBe(4 + 3);
     expect(HS.rackWatts(r)).toBe(w0 + HS.cat('fw3').watts);
     const y = HS.buyRackUps(st, r.id);
-    expect(y.u).toBe(8); expect(HS.usedU(r)).toBe(9);
-    expect(HS.moveDevice(st, y.id, 37)).toBe(true);
-    expect(HS.moveDevice(st, f.id, 36)).toBe(false);           // 3U does not fit under the rack UPS
+    expect(r.gear.find(x => x.id === f.id).u).toBe(36);          // firewalls go up under the switches (U36 to U38)
+    expect(y.u).toBe(5); expect(HS.usedU(r)).toBe(9);
+    expect(HS.moveDevice(st, y.id, 34)).toBe(true);
+    expect(HS.moveDevice(st, f.id, 33)).toBe(false);           // 3U does not fit over the rack UPS
+    const f2 = HS.buyFirewall(st, 'fw1', 'garage');             // no rack named: it picks one and mounts itself
+    expect(f2.rack).toBe(r.id);
     run(st, 3);
     expect(HS.fwPowered(st, f)).toBe(true);
     // the big UPS dies: the rack UPS holds the rack, so servers and the firewall stay up

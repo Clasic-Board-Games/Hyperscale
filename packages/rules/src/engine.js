@@ -164,6 +164,8 @@ const root = {};
     return m; }
   function fitsAt(r, i, n, skipId) { if (!(i >= 0) || i + n > RACK_U) return false; const m = uMap(r, skipId); for (let k = 0; k < n; k++) if (m[i + k]) return false; return true; }
   function freeU(r, n, skipId) { const m = uMap(r, skipId); for (let i = 0; i + n <= RACK_U; i++) { let ok = true; for (let k = 0; k < n; k++) if (m[i + k]) { ok = false; i += k; break; } if (ok) return i; } return -1; }
+  // the highest free space that fits: firewalls go up under the switches, like the rest of the network gear
+  function freeUTop(r, n, skipId) { const m = uMap(r, skipId); for (let i = RACK_U - n; i >= 0; i--) { let ok = true; for (let k = 0; k < n; k++) if (m[i + k]) { ok = false; break; } if (ok) return i; } return -1; }
   const usedU = r => uMap(r).filter(Boolean).length;
   const rackFreeU = r => RACK_U - usedU(r);
   const SEASONS = [
@@ -386,16 +388,19 @@ const root = {};
   }
   function buyFirewall(st, model, site, rackId, u) {
     model = model || 'fw1'; site = site || 'garage';
-    const r = rackId ? rack(st, rackId) : null, nu = uOf(model); let at = -1;
-    if (rackId) { if (!r || r.site !== site) return null; at = u != null ? u - 1 : freeU(r, nu); if (!fitsAt(r, at, nu)) return null; }
+    const nu = uOf(model); let at = -1;
+    // no rack named: pick one at this site by itself (one with a switch first, then the emptiest); the demarc wall is the fallback
+    if (!rackId) { const pick = st.racks.filter(q => q.site === site && freeUTop(q, nu) >= 0).sort((a, b) => (b.tor ? 1 : 0) - (a.tor ? 1 : 0) || rackFreeU(b) - rackFreeU(a))[0]; if (pick) rackId = pick.id; }
+    const r = rackId ? rack(st, rackId) : null;
+    if (rackId) { if (!r || r.site !== site) return null; at = u != null ? u - 1 : freeUTop(r, nu); if (!fitsAt(r, at, nu)) return null; }
     if (!unlocked(st, model) || !st.sites[site].open || st.fws.filter(f => f.site === site).length >= 2 || !spend(st, cat(model).price)) return null;
     const f = { id: id(st, 'F'), model, site, broken: false, age: 0 }; st.fws.push(f);
-    if (r) { f.rack = r.id; (r.gear = r.gear || []).push({ id: f.id, model, u: at + 1 }); }
+    if (r) { f.rack = r.id; (r.gear = r.gear || []).push({ id: f.id, model, u: at + 1 }); say(st, `${cat(model).name} mounted in ${r.label} at U${at + 1} under the switches, cabled and powered from the rack`, 'good'); }
     const n = st.fws.filter(x => x.site === site).length; say(st, n === 2 ? `${cat(model).name} added: HA pair, the standby takes over if one fails` : `${cat(model).name} online`, 'good'); return f;
   }
   /** Mount a firewall that sits on the demarc wall into a rack (free), or take it back out. */
   function mountFirewall(st, fid, rackId, u) { const f = st.fws.find(x => x.id === fid), r = rack(st, rackId); if (!f || !r || r.site !== f.site) return false; const n = uOf(f.model);
-    const at = u != null ? u - 1 : freeU(r, n, f.id); if (!fitsAt(r, at, n, f.id)) return false;
+    const at = u != null ? u - 1 : freeUTop(r, n, f.id); if (!fitsAt(r, at, n, f.id)) return false;
     st.racks.forEach(q => { if (q.gear) q.gear = q.gear.filter(x => x.id !== f.id); });
     f.rack = r.id; (r.gear = r.gear || []).push({ id: f.id, model: f.model, u: at + 1 }); say(st, `${cat(f.model).name} mounted in ${r.label} at U${at + 1}`, 'good'); return true; }
   function buyRackUps(st, rackId, u, model) { model = model || 'rups1'; const r = rack(st, rackId), n = uOf(model); if (!r || !unlocked(st, model) || rackUps(r).length >= 2) return null;
@@ -1295,7 +1300,7 @@ const root = {};
     spec, partSlots, partName, upgradePart, addPsu, powered, rackHeat, rackWrong, traffic, season, hourOf,
     repair, replace, refuel, swapFilter, swapBattery, resetBreaker, resetGenerator, testGenerators, hireTech, rack, infra, device, rackOf, findAny,
     patchServer, unpatchServer, patchAll, corePortFree, nextCorePort, CORE_PORTS, PATCH, rackStatus, rackWatts, licenseCost, licenseState, buyLicense, licenseList, licenseUpTo, partOk, zoneSlots, floorPrice, floorLeft, buyFloor, FLOOR_STEP, devWatts, supplyFor, dedicatedFor, reqMet, serverIp, repairCost, score, levelFor, cat, unlocked, slotFree,
-    weather, touMul, touName, sunFactor, problems, tickPager, claimTicket, tickEvents, scrubDdos, SCRUB_PRICE, ddosGbps, tickRfps, bidRfp, declineRfp, tickSmalls, signSmall, rebootCore, RIVAL,
+    weather, touMul, touName, sunFactor, problems, tickPager, claimTicket, tickEvents, scrubDdos, SCRUB_PRICE, ddosGbps, tickRfps, bidRfp, declineRfp, tickSmalls, signSmall, rebootCore, freeUTop, RIVAL,
     sellValue, sellDevice, tickMarket, buyRefurb, ACHIEVEMENTS, tickAchievements, ownPower, solarStats, careerStats, resumeIdle, newCareer, siteLabel, dedicate,
     // v4
     migrate, RACK_UNITS, RACK_U, uOf, uMap, fitsAt, freeU, usedU, rackFreeU, moveDevice, compactRack, buyRackUps, mountFirewall, rackUps, fwPowered, HOT_SWAP, SHELF_PARTS, SHELF_PRICE, SHELF_MAX, PART_DELIVERY, TX, BREAKERS, TAPS, ATS_PRICE, ATS_LVL, SERVICE_PRICE, FUEL_PRICE, RUN_LEN, TANK_KW, MGMT_PATCH, SETUP_SECS, REBOOT_SECS, FAILOVER_SECS,

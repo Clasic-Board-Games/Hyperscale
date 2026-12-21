@@ -592,6 +592,11 @@ const root = {};
     const cost = Math.round((d.model ? repairCost(d.model) : 400) * (d.diag ? 0.5 : 1)); if (!spend(st, cost)) return false; delete d.diag;
     d.broken = false; d.age = Math.round(d.age * 0.5); if (d.tripped !== undefined) d.tripped = false; say(st, 'Repaired ' + (d.model ? cat(d.model).name : d.name), 'good'); return true;
   }
+  // a core switch that locked up comes back with a reboot (the crew catches the green on the client, the fix happens here)
+  function rebootCore(st, coreId) {
+    const c = st.cores.find(x => x.id === coreId); if (!c || !c.broken) return false;
+    c.broken = false; c.age = 0; delete c.diag; say(st, c.name + ' rebooted and back online', 'good'); return true;
+  }
   function replace(st, devId) { const d = findAny(st, devId); if (!d || !d.model) return false; if (!spend(st, Math.round(cat(d.model).price * 0.6))) return false; d.broken = false; d.age = 0; if (d.fuel !== undefined) { d.fuel = 1; d.filter = 1; d.tripped = false; d.health = 1; } say(st, 'Replaced ' + cat(d.model).name + ' with new stock', 'good'); return true; }
   // top a generator up from the site's yard tank right now (it also refills by itself, slowly)
   function refuel(st, gid) { const g = infra(st, gid); if (!g || g.kind !== 'gen' || !cat(g.model).fuelUse) return false; const S = st.sites[g.site], per = cat(g.model).kw / TANK_KW[g.site]; const take = Math.min(1 - g.fuel, S.tank / per); if (take <= 0) return false; g.fuel += take; S.tank = Math.max(0, S.tank - take * per); return true; }
@@ -871,7 +876,7 @@ const root = {};
     st.xp += (income + spot) / 10;
     if (st.xpSeen == null) st.xpSeen = st.xp; if (st.xp > st.xpSeen) { st.sp = (st.sp || 0) + st.xp - st.xpSeen; st.xpSeen = st.xp; }
     const lv = levelFor(st.xp); if (lv > st.level) { st.level = lv; const n = licenseList().filter(k => licenseCost(k).lvl === lv).length; say(st, 'Company level ' + lv + '!' + (n ? ` ${n} new item${n > 1 ? 's' : ''} ready to unlock in the Shop` : '') + (lv === VM_LEVEL ? '. Hypervisor: servers can now host VMs for several customers' : ''), 'good'); st.events.push({ type: 'level', lv }); }
-    tickPager(st); tickRfps(st, R); tickMarket(st, R); tickAchievements(st);
+    tickPager(st); tickRfps(st, R); tickSmalls(st); tickMarket(st, R); tickAchievements(st);
     return st;
   }
   function leave(st, cu) {
@@ -1016,6 +1021,29 @@ const root = {};
       sla: { target: f.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
     st.customers.push(cu); st.stats.rfpsWon = (st.stats.rfpsWon || 0) + 1; st.xp += 100;
     say(st, `Won ${f.name} at x${bid.toFixed(2)} (${RIVAL} bid x${f.rivalBid.toFixed(2)}) · SLA ${f.sla}%`, 'good'); return { won: true, cu };
+  }
+  // ---- small jobs: tiny walk-in contracts with a fixed price. No bid, no rival, no reputation needed. ----
+  const SMALL_EVERY = 90, SMALL_LIFE = 600, SMALL_MAX = 3, SMALL_PAY = 0.9;
+  const SMALL_B = ['Blog', 'Food Truck', 'Barber Shop', 'Book Club', 'Bike Repair', 'Dog Walkers', 'Flower Stand', 'Yoga Studio', 'Comic Shop', 'Lemonade Stand', 'Chess Club', 'Taco Cart'];
+  // offers come from the clock and a counter (not the dice), so adding them never changes how a saved career replays
+  function tickSmalls(st) {
+    st.smalls = (st.smalls || []).filter(f => st.t < f.expires);
+    if (st.smalls.length >= SMALL_MAX || !(st.t % SMALL_EVERY === 0 || !st.smalls.length && st.t % 20 === 0)) return;
+    const n = (st.smallN = (st.smallN || 0) + 1), db = st.level >= 2 && n % 3 === 0;
+    const need = db ? [2000, 4000][n % 2] : [2000, 3000, 5000, 4000][n % 4];
+    st.smalls.push({ id: sid(st, 'J'), name: `${NAME_A[(n * 11 + 3) % NAME_A.length]} ${SMALL_B[(n * 5 + 1) % SMALL_B.length]}`, sla: 99, pay: SMALL_PAY, apps: [[db ? 'D' : 'W', need]], expires: st.t + SMALL_LIFE });
+  }
+  function signSmall(st, jid, site) {
+    const f = (st.smalls || []).find(x => x.id === jid); site = site || 'garage';
+    if (!f || !st.sites[site] || !st.sites[site].open) return null;
+    st.smalls = st.smalls.filter(x => x !== f);
+    const n = (st.custN = (st.custN || 0) + 1);
+    const cu = { id: 'small-' + n, def: 'small', small: true, name: f.name, pay: f.pay, signedAt: st.t, n, site,
+      apps: f.apps.map(([type, need], i) => ({ type, need, vlan: 100 + ((n * 37 + i * 211) % 800), net: `${[69, 172, 59, 48, 25][(n + i) % 5]}.${n * 3 + i}.${10 + i}.0/27`, delivered: 0, ok: false, subnet: false, ruleOk: false, sshOk: false })),
+      reqs: [], unmetFor: 0, office: `203.0.113.${(10 + n * 7) % 250}/32`,
+      sla: { target: f.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
+    st.customers.push(cu); st.stats.smallJobs = (st.stats.smallJobs || 0) + 1; st.xp += 25;
+    say(st, `Signed small job ${f.name} (${APPS[f.apps[0][0]].name}) · SLA ${f.sla}%`, 'good'); return cu;
   }
   function declineRfp(st, fid) { const n = (st.rfps || []).length; st.rfps = (st.rfps || []).filter(f => f.id !== fid); return st.rfps.length < n; }
 
@@ -1266,7 +1294,7 @@ const root = {};
     spec, partSlots, partName, upgradePart, addPsu, powered, rackHeat, rackWrong, traffic, season, hourOf,
     repair, replace, refuel, swapFilter, swapBattery, resetBreaker, resetGenerator, testGenerators, hireTech, rack, infra, device, rackOf, findAny,
     patchServer, unpatchServer, patchAll, corePortFree, nextCorePort, CORE_PORTS, PATCH, rackStatus, rackWatts, licenseCost, licenseState, buyLicense, licenseList, licenseUpTo, partOk, zoneSlots, floorPrice, floorLeft, buyFloor, FLOOR_STEP, devWatts, supplyFor, dedicatedFor, reqMet, serverIp, repairCost, score, levelFor, cat, unlocked, slotFree,
-    weather, touMul, touName, sunFactor, problems, tickPager, claimTicket, tickEvents, scrubDdos, SCRUB_PRICE, ddosGbps, tickRfps, bidRfp, declineRfp, RIVAL,
+    weather, touMul, touName, sunFactor, problems, tickPager, claimTicket, tickEvents, scrubDdos, SCRUB_PRICE, ddosGbps, tickRfps, bidRfp, declineRfp, tickSmalls, signSmall, rebootCore, RIVAL,
     sellValue, sellDevice, tickMarket, buyRefurb, ACHIEVEMENTS, tickAchievements, ownPower, solarStats, careerStats, resumeIdle, newCareer, siteLabel, dedicate,
     // v4
     migrate, RACK_UNITS, RACK_U, uOf, uMap, fitsAt, freeU, usedU, rackFreeU, moveDevice, compactRack, buyRackUps, mountFirewall, rackUps, fwPowered, HOT_SWAP, SHELF_PARTS, SHELF_PRICE, SHELF_MAX, PART_DELIVERY, TX, BREAKERS, TAPS, ATS_PRICE, ATS_LVL, SERVICE_PRICE, FUEL_PRICE, RUN_LEN, TANK_KW, MGMT_PATCH, SETUP_SECS, REBOOT_SECS, FAILOVER_SECS,

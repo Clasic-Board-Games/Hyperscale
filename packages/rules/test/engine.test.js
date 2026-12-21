@@ -476,3 +476,29 @@ describe('true 42U racks', () => {
   });
 });
 
+
+describe('core reboot and small jobs', () => {
+  it('a rebooted core stays fixed', () => {
+    const { st } = wiredGarage();
+    const c = st.cores[0]; c.broken = true; c.age = 900;
+    expect(HS.rebootCore(st, c.id)).toBe(true);
+    expect(c.broken).toBe(false); expect(c.age).toBe(0);
+    expect(HS.rebootCore(st, c.id)).toBe(false);
+    expect(ACTIONS).toContain('rebootCore');
+  });
+  it('offers small jobs that sign with no bid and pay', () => {
+    const { st } = wiredGarage();
+    run(st, 30);
+    expect(st.smalls.length).toBeGreaterThan(0);
+    const f = st.smalls[0];
+    expect(f.apps[0][1]).toBeLessThanOrEqual(5000);
+    st.rep = 0;
+    const cu = HS.signSmall(st, f.id, 'garage');
+    expect(cu && cu.small).toBe(true);
+    expect(st.smalls.some(x => x.id === f.id)).toBe(false);
+    expect(HS.signSmall(st, f.id, 'garage')).toBe(null);
+    expect(ACTIONS).toContain('signSmall');
+    run(st, 400);
+    expect(st.smalls.length).toBeLessThanOrEqual(3);
+  });
+});

@@ -15,5 +15,5 @@ export const ACTIONS = [
   'buyShelf', 'orderPart', 'stockOrder', 'fitPart', 'sellSpare', 'copySetup', 'doJob', 'cancelJobs',
   'buyTransformer', 'setBreaker', 'buyRun', 'buyAts', 'throwLever', 'resetSide', 'buyBusway', 'tapRack', 'untapRack', 'resetTap', 'setLabel',
   'buyPipe', 'serviceGear', 'orderFuel',
-  'dedicate', 'claimTicket', 'scrubDdos', 'bidRfp', 'declineRfp', 'sellDevice', 'buyRefurb',
+  'dedicate', 'claimTicket', 'scrubDdos', 'bidRfp', 'declineRfp', 'signSmall', 'rebootCore', 'sellDevice', 'buyRefurb',
 ];

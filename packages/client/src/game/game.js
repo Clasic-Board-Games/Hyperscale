@@ -433,23 +433,28 @@ canvas.addEventListener('click', e => {
   if (!locked) relock();
   if (locked) use();
 });
-document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; if (locked) wantLock = false; });
+document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; if (locked) wantLock = false; else if (!uiOpen) freeLook = false; });
 document.addEventListener('pointerlockerror', () => { if (playing && !uiOpen) wantLock = true; });
 // Mouse look: after a panel or mini-game closes, take the mouse back so it turns the camera again without an extra click.
 // If the browser refuses (it wants a fresh key press or click first), the next one retries.
-let wantLock = false;
+// Until the lock is back, the mouse still turns the camera (freeLook), so leaving a menu never leaves the view stuck.
+// Pressing Escape while walking frees the pointer on purpose and turns that off.
+let wantLock = false, freeLook = false;
 function relock() {
   if (touch || !playing || uiOpen || locked || !canvas.requestPointerLock) return;
   try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { if (playing && !uiOpen) wantLock = true; }); } catch (e) { wantLock = true; }
 }
-function relockSoon() { if (!touch) setTimeout(relock, 40); }
+function relockSoon() { if (touch) return; freeLook = true; [40, 350, 1300].forEach(ms => setTimeout(relock, ms)); }
+// any click outside the 3D view while no menu is open (top bar buttons, approval card, toasts) hands the mouse back too
+document.addEventListener('click', e => { if (!playing || uiOpen || locked || touch || e.target === canvas) return; if (e.target.closest && e.target.closest('#bAV')) return; relockSoon(); });
+addEventListener('focus', () => { if (playing && !uiOpen && !locked) relockSoon(); });
 const retryLock = () => { if (wantLock) { wantLock = false; relock(); } };
 addEventListener('keydown', e => { if (e.key !== 'Escape') retryLock(); });
 addEventListener('pointerdown', retryLock);
 let drag = null;
 canvas.addEventListener('pointerdown', e => { if (!playing || uiOpen || locked) return; drag = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0 }; });
 addEventListener('pointermove', e => {
-  if (locked && !uiOpen) { const sens = 0.0022 * camera.fov / FOV; P.yaw -= e.movementX * sens; P.pitch = Math.max(-1.3, Math.min(1.3, P.pitch - e.movementY * sens)); return; }
+  if ((locked || freeLook && playing && !touch && !drag) && !uiOpen) { const sens = 0.0022 * camera.fov / FOV; P.yaw -= e.movementX * sens; P.pitch = Math.max(-1.3, Math.min(1.3, P.pitch - e.movementY * sens)); return; }
   if (drag && e.pointerId === drag.id) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.moved += Math.abs(dx) + Math.abs(dy); P.yaw -= dx * 0.005; P.pitch = Math.max(-1.3, Math.min(1.3, P.pitch - dy * 0.005)); drag.x = e.clientX; drag.y = e.clientY; }
 });
 addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) { if (drag.moved < 6 && !touch) use(); drag = null; } });
@@ -763,7 +768,7 @@ let tabletTab = 'customers';
 function tabletHTML(tab) {
   tab = tab || tabletTab; tabletTab = tab;
   const nT = (st.tickets || []).filter(t => !t.closed).length, nR = (st.rfps || []).filter(f => f.rep <= st.rep).length;
-  const tabs = [['customers', 'Customers'], ['rfp', 'RFP board' + (nR ? ` <span class="tag ok" style="padding:0 6px">${nR}</span>` : '')], ['pager', 'Pager' + (nT ? ` <span class="tag no" style="padding:0 6px">${nT}</span>` : '')], ['network', 'Network'], ['remote', 'Remote tools'], ['power', 'Power & cooling'], ['parts', 'Spare parts' + ((n => n ? ` <span class="tag ok" style="padding:0 6px">${n}</span>` : '')((st.orders || []).filter(o => st.t >= o.readyAt).length))], ['sites', 'Sites & travel'], ['shop', 'Shop' + ((n => n ? ` <span class="tag ok" style="padding:0 6px">${n}</span>` : '')(HSx.licenseList().filter(k => HSx.licenseState(st, k) === 'ready').length))], ['market', 'Used gear'], ['agent', 'Agent Ops'], ['ledger', 'Ledger'], ['crew', 'Crew & trophies']];
+  const nS = (st.smalls || []).length; const tabs = [['customers', 'Customers' + (nS ? ` <span class="tag ok" style="padding:0 6px">${nS}</span>` : '')], ['rfp', 'RFP board' + (nR ? ` <span class="tag ok" style="padding:0 6px">${nR}</span>` : '')], ['pager', 'Pager' + (nT ? ` <span class="tag no" style="padding:0 6px">${nT}</span>` : '')], ['network', 'Network'], ['remote', 'Remote tools'], ['power', 'Power & cooling'], ['parts', 'Spare parts' + ((n => n ? ` <span class="tag ok" style="padding:0 6px">${n}</span>` : '')((st.orders || []).filter(o => st.t >= o.readyAt).length))], ['sites', 'Sites & travel'], ['shop', 'Shop' + ((n => n ? ` <span class="tag ok" style="padding:0 6px">${n}</span>` : '')(HSx.licenseList().filter(k => HSx.licenseState(st, k) === 'ready').length))], ['market', 'Used gear'], ['agent', 'Agent Ops'], ['ledger', 'Ledger'], ['crew', 'Crew & trophies']];
   let body = '';
   if (tab === 'customers') {
     const signed = st.customers.map(cu => { const p = slaPct(cu), left = Math.max(0, HSx.SLA_TERM - cu.sla.totT), grace = st.t < cu.sla.start;
@@ -772,7 +777,7 @@ function tabletHTML(tab) {
       ${cu.apps.map((a, i) => `<div style="margin:6px 0">${shapeSVG(a.type)} <b>App ${i}</b> ${HSx.APPS[a.type].name} <span style="color:var(--mut);font-size:12px">${a.delivered.toLocaleString()} / ${a.need.toLocaleString()}${a.type === 'S' ? ' TB' : ' IOPS'} · load ${Math.round((a.util || 0) * 100)}%</span>${bar(a.delivered, a.need, a.ok ? HSx.APPS[a.type].color : '#ff5767')}</div>`).join('')}
       ${cu.reqs.map(rq => rq.done ? '<span class="tag ok">Request done</span> ' : rq.open ? `<span class="tag op">Open: ${reqName(rq, cu)}</span> ` : '').join('')}</div>`; }).join('');
     const leads = st.leads.map(id => HSx.CUSTOMERS.find(c => c.id === id)).map(c => `<div class="card"><h3>${esc(c.name)}</h3><p>${c.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p><p>SLA ${c.sla}% uptime · needs reputation ${c.rep}${c.reqs.length ? ' · will open ' + c.reqs.length + ' request' + (c.reqs.length > 1 ? 's' : '') : ''}</p><button class="pri" data-sign="${c.id}" ${st.rep < c.rep ? 'disabled' : ''}>Sign at ${siteName(curSite)}</button></div>`).join('');
-    body = `<p class="sub">Contracts run ${HSx.SLA_TERM / HSx.DAY} game days. Beat the uptime target and they renew with +8% pay. Miss it and you pay a 10% service credit; miss twice and they leave. Uptime counts only when every app is at 100%.</p><h3>Signed</h3><div class="grid" style="margin-bottom:14px">${signed || '<p class="sub">None yet.</p>'}</div><p class="sub">New customers come from the <button data-tab="rfp" style="min-height:28px">RFP board</button>: bid against NimbusCore to win them.</p>`; void leads;
+    body = `<p class="sub">Contracts run ${HSx.SLA_TERM / HSx.DAY} game days. Beat the uptime target and they renew with +8% pay. Miss it and you pay a 10% service credit; miss twice and they leave. Uptime counts only when every app is at 100%.</p><h3>Signed</h3><div class="grid" style="margin-bottom:14px">${signed || '<p class="sub">None yet.</p>'}</div><h3>Small jobs <span class="tag ok">no bid needed</span></h3><p class="sub">Tiny walk-in contracts at a fixed price. Tap Sign and they are yours. One small server is enough for most of them.</p><div class="grid" style="margin-bottom:14px">${smallCards() || '<p class="sub">None right now. A new one walks in every minute or two.</p>'}</div><p class="sub">Bigger customers come from the <button data-tab="rfp" style="min-height:28px">RFP board</button>: bid against NimbusCore to win them.</p>`; void leads;
   } else if (tab === 'network') body = networkTab();
   else if (tab === 'power') body = pathHTML() + powerTab();
   else if (tab === 'parts') body = partsTab();
@@ -1075,7 +1080,7 @@ function bindPanel() {
   on('[data-batt]', () => act(() => HSx.swapBattery(st, panelArg) || toast('Not enough money', 'bad'))());
   on('[data-filter]', () => act(() => HSx.swapFilter(st, panelArg))());
   on('[data-reset]', () => act(() => HSx.resetBreaker(st, panelArg))());
-  on('[data-reboot]', () => { const id = panelArg; closePanel(); mini('Reboot ' + id, ok => { if (ok) { const c = st.cores.find(c => c.id === id); c.broken = false; c.age = 0; toast(id + ' back online', 'good'); } else toast('Missed it. Try the reboot again.', 'warn'); }); });
+  on('[data-reboot]', () => { const id = panelArg; closePanel(); mini('Reboot ' + id, ok => { if (ok) { HSx.rebootCore(st, id); syncScene(); toast(id + ' back online', 'good'); } else toast('Missed it. Try the reboot again.', 'warn'); }); });
   on('[data-sign]', b => act(() => { HSx.signCustomer(st, b.dataset.sign, curSite); })());
   on('[data-site]', b => { const id = b.dataset.site; const si = HSx.SITES.find(x => x.id === id); approve(si.price, si.name, act(() => HSx.openSite(st, id) || toast('Finish the goals first', 'warn'))); });
   on('[data-fiber]', b => act(() => HSx.buyFiber(st, b.dataset.fiber) || toast('Not enough money', 'bad'))());
@@ -1197,6 +1202,12 @@ function ping() {
 
 let handMode = 'idle';
 // ---------- build additions: contracts board, pager, used-gear market, crew ----------
+function smallCards() {
+  const sites = HSx.SITES.filter(s => st.sites[s.id].open);
+  return (st.smalls || []).map(f => `<div class="card"><h3>${esc(f.name)}</h3><p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
+    <p>SLA ${f.sla}% · about ${money(f.apps.reduce((a, [t, n]) => a + (t === 'S' ? 0 : n / 1000 * 0.8), 0) * f.pay * 60)}/min · fixed price · offer ends in ${Math.ceil(Math.max(0, f.expires - st.t) / 60)} min</p>
+    <div class="row">${sites.length > 1 ? `<select id="jsite${f.id}" aria-label="Site">${sites.map(s => `<option value="${s.id}" ${s.id === curSite ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}<button class="pri" data-small="${f.id}">Sign</button></div></div>`).join('');
+}
 function rfpTab() {
   const open = st.rfps || [], rv = st.rival || { name: HSx.RIVAL, rep: 20, wins: 0 };
   const sites = HSx.SITES.filter(s => st.sites[s.id].open);
@@ -1207,6 +1218,7 @@ function rfpTab() {
       ${sites.length > 1 ? `<select id="bsite${f.id}" aria-label="Site">${sites.map(s => `<option value="${s.id}" ${s.id === curSite ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}
       <button class="pri" data-bid="${f.id}" ${locked ? 'disabled' : ''}>Bid</button><button data-decline="${f.id}">Pass</button></div></div>`; }).join('');
   return `<p class="sub">Customers post requests for proposals. You bid a price against <b>${esc(rv.name)}</b> (reputation ${Math.round(rv.rep)}, ${rv.wins} contracts won). A lower price wins, and your reputation counts in your favor: a well-known crew can charge more. Unanswered RFPs go to ${esc(rv.name)}.</p>
+    <p class="sub">Want something quick? Small jobs on the <button data-tab="customers" style="min-height:28px">Customers</button> tab sign with no bid.</p>
     <p class="sub">Your reputation ${st.rep.toFixed(0)} · contracts won ${(st.stats || {}).rfpsWon || 0}</p><div class="grid">${cards || '<p class="sub">No open RFPs right now. New ones come in every few minutes.</p>'}</div>`;
 }
 function pagerTab() {
@@ -1258,6 +1270,7 @@ function crewTab() {
 }
 function bindExtras(on, Pb) {
   on('[data-bid]', b => { const f = b.dataset.bid, bid = +$('bid' + f).value, s = $('bsite' + f) ? $('bsite' + f).value : curSite; act(() => { const r = HSx.bidRfp(st, f, bid, s); if (r && r.won) toast('Bid sent', 'good'); })(); });
+  on('[data-small]', b => { const f = b.dataset.small, s = $('jsite' + f) ? $('jsite' + f).value : curSite; act(() => { const cu = HSx.signSmall(st, f, s); if (cu) toast('Signed ' + cu.name + '. Point a server at it on the customer wall.', 'good'); })(); });
   on('[data-decline]', b => act(() => HSx.declineRfp(st, b.dataset.decline))());
   on('[data-claim]', b => { const [id, on1] = b.dataset.claim.split(':'); act(() => HSx.claimTicket(st, id, on1 === '1' ? me.name : null))(); });
   on('[data-sell]', b => act(() => HSx.sellDevice(st, b.dataset.sell) || toast("Can't sell that while something still uses it", 'warn'))());

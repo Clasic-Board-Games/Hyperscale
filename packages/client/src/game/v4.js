@@ -72,7 +72,10 @@ export function installV4(C) {
     (r.gear || []).forEach(x => { const c = HSx.cat(x.model), n = HSx.uOf(x.model), y = uY(x.u), fw = c.kind === 'firewall' ? st.fws.find(f => f.id === x.id) : null;
       const m = fw ? baked('fw:' + x.model, () => firewall(x.model)) : baked('rups', rackUpsModel); m.position.set(0, y, ZFACE); g.add(m);
       const bad = fw ? fw.broken : x.broken, lit = C.box(0.006, 0.006, 0.003, C.led(bad ? '#ff3344' : !fw && r.hold ? '#ffb020' : '#33ff77'), 0.232, y + n * U - 0.012, ZFACE + 0.004, g); lit.userData.glow = 1; lit.userData.skip = true;
-      addHit(g, 0.45, n * U - 0.004, 0.02, 0, y + n * U / 2, ZFACE + 0.012, { kind: 'gear', id: x.id, rack: r.id, fw: !!fw }); });
+      addHit(g, 0.45, n * U - 0.004, 0.02, 0, y + n * U / 2, ZFACE + 0.012, { kind: 'gear', id: x.id, rack: r.id, fw: !!fw });
+      // a rack firewall comes cabled: one link to each ToR and a purple management cable, run up the back like the server cables
+      if (fw) [['A', 'dac', 0], ['B', 'dac', 1], ['M', 'mgmt', 2]].forEach(([k, ct, n2]) => { const P = ports[k]; if (!P || !P.acc.length) return; const p = P.acc[P.acc.length - 1 - (k === 'M' ? 0 : n2)], ax = 0.12 - n2 * 0.03, ay = y + n * U / 2, zb = ZREAR - 0.056 - n2 * 0.004, bx = side - 0.05 - n2 * 0.008;
+        addCable(ct, [[ax, ay, ZFACE - 0.3], [ax, ay, zb + 0.03], [ax + 0.02, ay + 0.012, zb], [bx - 0.02, ay + 0.03, zb], [bx, ay + 0.06, zb], [bx, p.y - 0.04, zb], [bx - 0.03, p.y - 0.012, ZREAR - 0.04], [p.x + 0.02, p.y - 0.012, ZREAR - 0.036], [p.x, p.y - 0.006, ZREAR - 0.04], [p.x, p.y, ZREAR - 0.014]], 20); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, ct === 'mgmt' ? '#cdb6ff' : '#2b2f36']); }); });
     r.bays.forEach((d, i) => {
       const y0 = uY(bayU(i));
       if (!d) { if (r.blanks && !umap[i]) { const b = baked('blank', () => blank(1)); b.position.set(0, y0, ZFACE); g.add(b); } return; }

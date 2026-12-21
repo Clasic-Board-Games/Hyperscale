@@ -36,9 +36,9 @@ const safe = (s: string) => String(s).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 8
 const dirFor = (ownerId: string) => path.join(config.dataDir, 'careers', safe(ownerId));
 const fileFor = (ownerId: string, id: string) => path.join(dirFor(ownerId), `${safe(id)}.json`);
 
-export function newSave(owner: { id: string; name: string }, opts: { name?: string; failMul?: number; pro?: boolean; settings?: Partial<CareerSettings> }): SaveFile {
+export function newSave(owner: { id: string; name: string }, opts: { name?: string; failMul?: number; pro?: boolean; failover?: string; settings?: Partial<CareerSettings> }): SaveFile {
   const name = String(opts.name || `${owner.name}'s data centers`).replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40) || 'Hyperscale Co.';
-  const state = HS.newCareer({ seed: Math.floor(Math.random() * 1e9), failMul: opts.failMul, pro: opts.pro, name });
+  const state = HS.newCareer({ seed: Math.floor(Math.random() * 1e9), failMul: opts.failMul, pro: opts.pro, failover: opts.failover, name });
   return { id: randomUUID().slice(0, 12), name, ownerId: owner.id, ownerName: owner.name, createdAt: Date.now(), savedAt: Date.now(), crew: [owner.name], settings: cleanSettings(opts.settings), state };
 }
 
@@ -62,7 +62,7 @@ export async function saveCareer(f: SaveFile) {
 }
 
 export async function loadCareer(ownerId: string, id: string): Promise<SaveFile | null> {
-  try { return JSON.parse(await fs.readFile(fileFor(ownerId, id), 'utf8')); } catch { return null; }
+  try { const f = JSON.parse(await fs.readFile(fileFor(ownerId, id), 'utf8')); if (f && f.state) HS.migrate(f.state); /* saves from before the yard update */ return f; } catch { return null; }
 }
 
 export async function deleteCareer(ownerId: string, id: string) {

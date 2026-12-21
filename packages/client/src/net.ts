@@ -86,7 +86,7 @@ export function createNet(me: Me) {
     deleteCareer: (id: string) => api(`/api/careers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     running: () => [...running.values()],
     async open(careerId: string) { return wire(await authed().create('career', { careerId })); },
-    async create(opts: { name?: string; failMul?: number; pro?: boolean; settings?: Partial<CareerInfo['settings']> }) { return wire(await authed().create('career', { create: opts })); },
+    async create(opts: { name?: string; failMul?: number; pro?: boolean; failover?: string; settings?: Partial<CareerInfo['settings']> }) { return wire(await authed().create('career', { create: opts })); },
     async join(roomId: string) { return wire(await authed().joinById(roomId)); },
     async resume() {
       const t = sessionStorage.getItem(RKEY);

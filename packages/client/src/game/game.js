@@ -449,7 +449,7 @@ addEventListener('pointerdown', retryLock);
 let drag = null;
 canvas.addEventListener('pointerdown', e => { if (!playing || uiOpen || locked) return; drag = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0 }; });
 addEventListener('pointermove', e => {
-  if (locked && !uiOpen) { P.yaw -= e.movementX * 0.0022; P.pitch = Math.max(-1.3, Math.min(1.3, P.pitch - e.movementY * 0.0022)); return; }
+  if (locked && !uiOpen) { const sens = 0.0022 * camera.fov / FOV; P.yaw -= e.movementX * sens; P.pitch = Math.max(-1.3, Math.min(1.3, P.pitch - e.movementY * sens)); return; }
   if (drag && e.pointerId === drag.id) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.moved += Math.abs(dx) + Math.abs(dy); P.yaw -= dx * 0.005; P.pitch = Math.max(-1.3, Math.min(1.3, P.pitch - dy * 0.005)); drag.x = e.clientX; drag.y = e.clientY; }
 });
 addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) { if (drag.moved < 6 && !touch) use(); drag = null; } });
@@ -457,16 +457,30 @@ addEventListener('keydown', e => {
   if (!playing) return; const k = e.key.toLowerCase();
   if (k === 'escape') { if (miniOpen) return; if (cableMode) { cableMode = null; showMode(); return; } if (uiOpen) closePanel(); return; }
   if (uiOpen) { if (k === 't' && panelKind === 'tablet') closePanel(); return; }
-  keys[k] = true; if (k === 'e') use(); if (k === 'r' && lookHit && lookHit.kind === 'server' && !cableMode) openServer(lookHit.id); if (k === 't' || k === 'tab') { e.preventDefault(); openTablet(); } if (k === 'q') ping(); if (k === 'g') cycleView(); if (k === 'v' && !talking) { talking = true; if (NET.voice.room && !NET.voice.micOn) { talking = 'ptt'; void NET.voice.setMic(true); } }
+  keys[k] = true; if (k === 'c' && !e.repeat) setCrouch(!crouch); if (k === 'z') zoomKey = true; if (k === 'e') use(); if (k === 'r' && lookHit && lookHit.kind === 'server' && !cableMode) openServer(lookHit.id); if (k === 't' || k === 'tab') { e.preventDefault(); openTablet(); } if (k === 'q') ping(); if (k === 'g') cycleView(); if (k === 'v' && !talking) { talking = true; if (NET.voice.room && !NET.voice.micOn) { talking = 'ptt'; void NET.voice.setMic(true); } }
 });
 const pttUp = () => { if (talking === 'ptt') void NET.voice.setMic(false); talking = false; };
-addEventListener('keyup', e => { const k = e.key.toLowerCase(); keys[k] = false; if (k === 'v') pttUp(); });
+addEventListener('keyup', e => { const k = e.key.toLowerCase(); keys[k] = false; if (k === 'z') zoomKey = false; if (k === 'v') pttUp(); });
+// crouch (C toggles) and zoom (hold Z or the right mouse button; ZOOM toggles on a phone)
+const EYE_Y = 1.7, CROUCH_Y = 0.85, FOV = 70, FOV_ZOOM = 26;
+let crouch = false, zoomKey = false, zoomBtn = false, zoomTog = false;
+const zooming = () => (zoomKey || zoomBtn || zoomTog) && !uiOpen;
+function setCrouch(on) { crouch = on; const b = $('tCrouch'); if (b) b.classList.toggle('pri', on); }
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('mousedown', e => { if (e.button === 2 && playing && !uiOpen) zoomBtn = true; });
+addEventListener('mouseup', e => { if (e.button === 2) zoomBtn = false; });
+addEventListener('blur', () => { zoomKey = zoomBtn = false; });
+function poseTick(dt) {
+  if (!uiOpen) { const ty = crouch ? CROUCH_Y : EYE_Y; P.pos.y += (ty - P.pos.y) * Math.min(1, dt * 10); }
+  const tf = zooming() ? FOV_ZOOM : FOV; if (Math.abs(camera.fov - tf) > 0.05) { camera.fov += (tf - camera.fov) * Math.min(1, dt * 12); camera.updateProjectionMatrix(); }
+}
 const stickV = { x: 0, y: 0 };
 if (touch) {
   const stick = $('stick'), knob = $('knob'); let sid = null, c0 = null;
   stick.addEventListener('pointerdown', e => { sid = e.pointerId; const r = stick.getBoundingClientRect(); c0 = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; stick.setPointerCapture(sid); });
   stick.addEventListener('pointermove', e => { if (e.pointerId !== sid) return; let dx = e.clientX - c0.x, dy = e.clientY - c0.y; const L = Math.hypot(dx, dy), m = 50; if (L > m) { dx *= m / L; dy *= m / L; } stickV.x = dx / m; stickV.y = dy / m; knob.style.transform = `translate(${dx}px,${dy}px)`; });
   const end = () => { sid = null; stickV.x = stickV.y = 0; knob.style.transform = ''; }; stick.addEventListener('pointerup', end); stick.addEventListener('pointercancel', end);
+  $('tCrouch').onclick = () => setCrouch(!crouch); $('tZoom').onclick = () => { zoomTog = !zoomTog; $('tZoom').classList.toggle('pri', zoomTog); };
   $('tUse').onclick = () => use(); $('tView').onclick = () => cycleView(); $('tTab').onclick = () => openTablet(); $('tPing').onclick = () => ping();
   $('tTalk').onpointerdown = () => { if (NET.voice.room && !NET.voice.micOn) { talking = 'ptt'; void NET.voice.setMic(true); } }; $('tTalk').onpointerup = pttUp;
 }
@@ -1705,14 +1719,14 @@ const fwd = new THREE.Vector3(), right = new THREE.Vector3();
 function step(dt, t) {
   if (playing && st) {
     if (!uiOpen) {
-      const run = keys['shift'] ? 6 : 3.6;
+      const run = crouch ? 1.8 : keys['shift'] ? 6 : 3.6;
       let mx = (keys['d'] ? 1 : 0) - (keys['a'] ? 1 : 0) + stickV.x, mz = (keys['w'] ? 1 : 0) - (keys['s'] ? 1 : 0) - stickV.y;
       if (keys['arrowleft']) P.yaw += dt * 2; if (keys['arrowright']) P.yaw -= dt * 2; if (keys['arrowup']) mz += 1; if (keys['arrowdown']) mz -= 1;
       fwd.set(-Math.sin(P.yaw), 0, -Math.cos(P.yaw)); right.set(Math.cos(P.yaw), 0, -Math.sin(P.yaw));
       const mv = fwd.multiplyScalar(mz).add(right.multiplyScalar(mx)); if (mv.lengthSq() > 1) mv.normalize();
       P.pos.addScaledVector(mv, run * dt); const c = { x: P.pos.x, z: P.pos.z }; collide(c); P.pos.x = c.x; P.pos.z = c.z;
     }
-    sendPos(dt); crewTick(dt);
+    poseTick(dt); sendPos(dt); crewTick(dt);
     slow += dt; if (slow > 0.25) { slow = 0; syncScene(); V4.tickLod(); hud(); if (view === 1 && Math.random() < 0.2) applyView(); panelTick += 0.25; if (uiOpen && panelKind !== 'end' && panelTick >= 1 && !panelBusy()) { panelTick = 0; refreshPanel(); } }
     wallT += dt; if (wallT > 1) { wallT = 0; drawWall(); drawVoice(); proximity(); }
     if (view === 2) world.cables.forEach(c => c.balls.forEach(b => { b.userData.u = (b.userData.u + dt * 0.18 * (reduce.matches ? 0.3 : 1)) % 1; b.position.copy(c.path.getPointAt(b.userData.u)); }));

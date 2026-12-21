@@ -460,9 +460,9 @@ addEventListener('pointermove', e => {
 addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) { if (drag.moved < 6 && !touch) use(); drag = null; } });
 addEventListener('keydown', e => {
   if (!playing) return; const k = e.key.toLowerCase();
-  if (k === 'escape') { if (miniOpen) return; if (cableMode) { cableMode = null; showMode(); return; } if (uiOpen) closePanel(); return; }
+  if (k === 'escape') { if (miniOpen) return; if (cableMode) { cableMode = null; showMode(); return; } if (uiOpen) closePanel(); else if (locked && document.fullscreenElement) document.exitPointerLock(); return; }
   if (uiOpen) { if (k === 't' && panelKind === 'tablet') closePanel(); return; }
-  keys[k] = true; if (k === 'c' && !e.repeat) setCrouch(!crouch); if (k === 'z') zoomKey = true; if (k === 'e') use(); if (k === 'r' && lookHit && lookHit.kind === 'server' && !cableMode) openServer(lookHit.id); if (k === 't' || k === 'tab') { e.preventDefault(); openTablet(); } if (k === 'q') ping(); if (k === 'g') cycleView(); if (k === 'v' && !talking) { talking = true; if (NET.voice.room && !NET.voice.micOn) { talking = 'ptt'; void NET.voice.setMic(true); } }
+  keys[k] = true; if (k === 'c' && !e.repeat) setCrouch(!crouch); if (k === 'z') zoomKey = true; if (k === 'e') use(); if (k === 'r' && lookHit && lookHit.kind === 'server' && !cableMode) openServer(lookHit.id); if (k === 't' || k === 'tab') { e.preventDefault(); openTablet(); } if (k === 'q') ping(); if (k === 'g') cycleView(); if (k === 'f' && !e.repeat) toggleFull(); if (k === 'v' && !talking) { talking = true; if (NET.voice.room && !NET.voice.micOn) { talking = 'ptt'; void NET.voice.setMic(true); } }
 });
 const pttUp = () => { if (talking === 'ptt') void NET.voice.setMic(false); talking = false; };
 addEventListener('keyup', e => { const k = e.key.toLowerCase(); keys[k] = false; if (k === 'z') zoomKey = false; if (k === 'v') pttUp(); });
@@ -1190,6 +1190,16 @@ function drawVoice() {
 $('bMic').onclick = () => { if (!NET.voice.room) { toast('Voice is not connected for this career', 'warn'); return; } void NET.voice.setMic(!NET.voice.micOn); };
 $('bCam').onclick = () => { if (!NET.voice.room) return; void NET.voice.setCamera(!NET.voice.camOn).then(() => toast(NET.voice.camOn ? 'Camera on: your crew sees you on your voice card' : 'Camera off')); };
 $('bAV').onclick = () => NET.av.open();
+// Full screen (desktop): the game's own frame fills the monitor, which hides the launcher's library header.
+// Where the browser allows it, Escape stays with the game (closes a menu, then frees the mouse); hold Escape or press F to leave.
+const fsOk = !!document.documentElement.requestFullscreen && document.fullscreenEnabled !== false;
+function toggleFull() {
+  if (!fsOk) return;
+  if (document.fullscreenElement) { void document.exitFullscreen().catch(() => {}); return; }
+  document.documentElement.requestFullscreen().then(() => { try { if (navigator.keyboard && navigator.keyboard.lock) void navigator.keyboard.lock(['Escape']).catch(() => {}); } catch (e) { /* not supported */ } }).catch(() => toast('This browser would not go full screen.', 'warn'));
+}
+document.addEventListener('fullscreenchange', () => { const on = !!document.fullscreenElement, b = $('bFs'); if (b) { b.textContent = on ? 'WINDOW' : 'FULL'; b.setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen'); } if (!on) { try { if (navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock(); } catch (e) { /* not supported */ } } });
+if ($('bFs')) { if (!fsOk || touch) $('bFs').style.display = 'none'; $('bFs').onclick = toggleFull; }
 $('bTab').onclick = () => openTablet();
 $('bEnd').onclick = () => endShift();
 $('bPager').onclick = () => openTablet('pager');

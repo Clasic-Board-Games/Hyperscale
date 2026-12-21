@@ -17,13 +17,15 @@ const flange = (g, x, y, z, r, axis = 'y') => cyl(r * 1.5, r * 1.5, r * 0.5, M.s
 
 // ---------- UPS ----------
 export function ups(model = 'ups1', o = {}) {
-  const g = new THREE.Group(), big = model === 'ups2', n = big ? 3 : 2, w = 0.6, h = 2.0, d = 0.85, st = o.state || 'ok', L = [];
+  const g = new THREE.Group(), big = model === 'ups2', n = big ? 3 : 2, w = 0.6, h = 2.0, d = 0.85, st = o.state === 'on' ? 'ok' : o.state || 'ok', L = [];
+  // the front screen shows what the game passes in: battery and load as 0..1, minutes left on battery, and the unit's size in kW
+  const bat = Math.max(0, Math.min(1, o.batt ?? 1)), load = Math.max(0, o.load ?? 0), pc = v => Math.round(v * 100) + '%', title = { ok: 'ONLINE', batt: 'ON BATTERY', overload: 'OVERLOAD', empty: 'BATTERY EMPTY', fault: 'FAULT' }[st] || 'ONLINE';
   for (let k = 0; k < n; k++) { const x = (k - (n - 1) / 2) * 0.62, z = shell(g, w, h, d, M.white, x), kind = big ? ['io', 'power', 'batt'][k] : ['power', 'batt'][k];
     plane(w - 0.1, d - 0.2, perfMat('#b9bfc5', w - 0.1, d - 0.2, 0.008), x, h + 0.002, 0, g, 'y'); box(w - 0.1, 0.001, d - 0.2, M.hole, x, h + 0.0005, 0, g);
     if (kind === 'power') { door(g, w - 0.04, 1.84, x, 1.02, z, M.white, { handleY: -0.1 }); box(w - 0.04, 0.34, 0.004, M.blackGloss, x, 1.62, z + 0.0135, g);
-      const sc = screen(0.24, 0.15, (c, W, H) => { c.fillStyle = '#06121c'; c.fillRect(0, 0, W, H); const col = st === 'ok' ? '#4dff88' : st === 'batt' ? '#ffb020' : '#ff5767'; txt(c, st === 'ok' ? 'ONLINE' : st === 'batt' ? 'ON BATTERY' : 'OVERLOAD', 12, 34, 26, col); txt(c, big ? '80 kW' : '20 kW', W - 12, 34, 22, '#9fb4c4', 600, 'right');
+      const sc = screen(0.24, 0.15, (c, W, H) => { c.fillStyle = '#06121c'; c.fillRect(0, 0, W, H); const col = st === 'ok' ? '#4dff88' : st === 'batt' ? '#ffb020' : '#ff5767'; txt(c, title, 12, 34, st === 'empty' ? 20 : 26, col); txt(c, (o.kw || (big ? 80 : 20)) + ' kW', W - 12, 34, 22, '#9fb4c4', 600, 'right');
         c.strokeStyle = '#3d5567'; c.lineWidth = 3; c.strokeRect(14, 56, 60, 34); c.strokeRect(98, 56, 60, 34); c.strokeRect(182, 56, 60, 34); c.beginPath(); c.moveTo(74, 73); c.lineTo(98, 73); c.moveTo(158, 73); c.lineTo(182, 73); c.stroke(); txt(c, 'GRID', 44, 78, 13, '#9fb4c4', 600, 'center'); txt(c, 'UPS', 128, 78, 13, col, 700, 'center'); txt(c, 'LOAD', 212, 78, 13, '#9fb4c4', 600, 'center');
-        c.fillStyle = '#12303f'; c.fillRect(14, 108, W - 28, 16); c.fillStyle = col; c.fillRect(14, 108, (W - 28) * (st === 'batt' ? 0.42 : 0.97), 16); txt(c, st === 'batt' ? 'BATTERY 42%   3 MIN LEFT' : 'BATTERY 97%   LOAD 61%', 14, 148, 14, '#dfe9f0', 600); }, 256); at(sc, x, 1.64, z + 0.0162, g);
+        c.fillStyle = '#12303f'; c.fillRect(14, 108, W - 28, 16); c.fillStyle = col; c.fillRect(14, 108, (W - 28) * bat, 16); txt(c, st === 'batt' && o.mins != null ? `BATTERY ${pc(bat)}   ${o.mins} MIN LEFT` : `BATTERY ${pc(bat)}   LOAD ${pc(load)}`, 14, 148, 14, '#dfe9f0', 600); }, 256); at(sc, x, 1.64, z + 0.0162, g);
       for (let i = 0; i < 4; i++) L.push([x - 0.2 + i * 0.03, 1.5, z + 0.0162, 0.018, 0.006, 0.001, i === 3 ? (st === 'ok' ? LED.off : LED.red) : i === 2 && st === 'batt' ? LED.amber : LED.green]);
       if (big) { for (let r = 0; r < 4; r++) { const y = 0.42 + r * 0.24; rbox(w - 0.14, 0.2, 0.012, 0.004, M.grey, x, y, z + 0.018, g); grille(g, 0.26, 0.14, x - 0.06, y, z + 0.012, '#565b62', 0.005); tube([[x + 0.16, y - 0.06, z + 0.024], [x + 0.16, y - 0.06, z + 0.05], [x + 0.16, y + 0.06, z + 0.05], [x + 0.16, y + 0.06, z + 0.024]], 0.005, M.plastic, g, 16, 6); L.push([x + 0.19, y + 0.07, z + 0.0245, 0.008, 0.008, 0.001, r === 3 && st === 'fault' ? LED.red : LED.green]); } }
       else grille(g, w - 0.16, 0.9, x, 0.75, z, '#aab0b6', 0.008);

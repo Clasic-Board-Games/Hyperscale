@@ -746,6 +746,7 @@ const root = {};
       upsList.forEach(u => { const c = cat(u.model); if (u.broken) return; const sd = PW[u.side || 'A'];
         const short = !sd.in || u.wired === false ? 1 : sd.pos === 'gen' ? genShort : 0; if (u.load > 0) worst = Math.max(worst, short);
         if (u.load > c.kw && !u.tripped) { u.tripped = true; say(st, `${u.id} tripped: ${u.load.toFixed(1)} of ${c.kw} kW`, 'bad'); }
+        u.drain = short > 0 && !u.tripped && u.load > 0; // true while its racks run on the battery (the front screen shows ON BATTERY)
         if (short > 0 && !u.tripped) { if (u.load > 0) { u.charge = Math.max(0, u.charge - short / (c.batt * u.health)); u.health = Math.max(0.3, u.health - 0.00008); } if (u.charge <= 0 && !u.out) { u.out = true; say(st, `${u.id} battery empty: its racks lost power`, 'bad'); } }
         else { u.charge = Math.min(1, u.charge + 1 / (c.batt * 3)); if (u.out && u.charge > 0.05) { u.out = false; say(st, `${u.id} back on line`, 'good'); } }
         u.health = Math.max(0.3, u.health - 0.00001); });

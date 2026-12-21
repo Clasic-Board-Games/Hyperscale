@@ -542,10 +542,22 @@ function collide(p) {
 }
 canvas.addEventListener('click', () => {
   if (!playing || uiOpen) return;
-  if (!locked && !touch && canvas.requestPointerLock) { try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (e) {} }
+  if (!locked) relock();
   if (locked) use();
 });
-document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; });
+document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; if (locked) wantLock = false; });
+document.addEventListener('pointerlockerror', () => { if (playing && !uiOpen) wantLock = true; });
+// Mouse look: after a panel or mini-game closes, take the mouse back so it turns the camera again without an extra click.
+// If the browser refuses (it wants a fresh key press or click first), the next one retries.
+let wantLock = false;
+function relock() {
+  if (touch || !playing || uiOpen || locked || !canvas.requestPointerLock) return;
+  try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { if (playing && !uiOpen) wantLock = true; }); } catch (e) { wantLock = true; }
+}
+function relockSoon() { if (!touch) setTimeout(relock, 40); }
+const retryLock = () => { if (wantLock) { wantLock = false; relock(); } };
+addEventListener('keydown', e => { if (e.key !== 'Escape') retryLock(); });
+addEventListener('pointerdown', retryLock);
 let drag = null;
 canvas.addEventListener('pointerdown', e => { if (!playing || uiOpen || locked) return; drag = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0 }; });
 addEventListener('pointermove', e => {
@@ -668,7 +680,7 @@ $('panel').addEventListener('pointerenter', () => panelHover = true); $('panel')
 $('panel').addEventListener('pointerdown', () => panelTouch = performance.now(), true);
 const panelBusy = () => panelHover || performance.now() - panelTouch < 2500 || /SELECT|INPUT/.test((document.activeElement || {}).tagName || '') || (panelKind === 'tablet' && /shop|network/.test(panelArg || tabletTab));
 function openPanel(kind, arg, html) { panelKind = kind; panelArg = arg; uiOpen = true; if (locked) document.exitPointerLock(); $('panelBody').innerHTML = html; $('panelBody').scrollTop = 0; $('panel').classList.add('show'); bindPanel(); }
-function closePanel() { $('panel').classList.remove('show'); uiOpen = false; panelKind = null; }
+function closePanel() { const was = uiOpen; $('panel').classList.remove('show'); uiOpen = false; panelKind = null; if (was) relockSoon(); }
 $('panel').addEventListener('click', e => { if (e.target.id === 'panel') closePanel(); });
 function refreshPanel() { if (!uiOpen) return; const sc = $('panelBody').scrollTop; const map = { rack: rackHTML, infra: infraHTML, core: coreHTML, tablet: tabletHTML }; if (map[panelKind]) { $('panelBody').innerHTML = map[panelKind](panelArg); bindPanel(); $('panelBody').scrollTop = sc; } }
 function act(fn) { return () => { fn(); syncScene(); refreshPanel(); }; }
@@ -995,7 +1007,7 @@ function drive(to) {
   $('miniBody').innerHTML = `<h2>Driving to ${esc(siteName(to))}</h2><p class="sub">Your other sites keep running. Alerts from them still show in your feed.</p><div class="bar" style="height:12px"><i id="drv" style="width:0%;background:var(--cy);transition:width ${reduce.matches ? 0.8 : 2.8}s linear"></i></div>`;
   ov.classList.add('show'); requestAnimationFrame(() => requestAnimationFrame(() => $('drv').style.width = '100%'));
   setTimeout(() => { curSite = to; resetWorld(); applySiteLook(); P.pos.set(VANPOS.x + 2.2, 1.7, VANPOS.z - 1.5); P.yaw = 0.4; P.pitch = -0.05;
-    syncScene(); applyView(); drawWall(); ov.classList.remove('show'); uiOpen = false; miniOpen = false; toast('Arrived at ' + siteName(to), 'good'); }, reduce.matches ? 900 : 3000);
+    syncScene(); applyView(); drawWall(); ov.classList.remove('show'); uiOpen = false; miniOpen = false; relockSoon(); toast('Arrived at ' + siteName(to), 'good'); }, reduce.matches ? 900 : 3000);
 }
 
 // ---------- catch-the-green mini game (network reboot / boost) ----------
@@ -1011,7 +1023,7 @@ function mini(title, done) {
     g.strokeStyle = '#eaf4ff'; g.lineWidth = 5; g.beginPath(); g.moveTo(130, 130); g.lineTo(130 + Math.cos(a) * 112, 130 + Math.sin(a) * 112); g.stroke();
     raf = requestAnimationFrame(draw); };
   raf = requestAnimationFrame(draw);
-  const fin = () => { cancelAnimationFrame(raf); removeEventListener('keydown', kh, true); $('game-mini').classList.remove('show'); miniOpen = false; uiOpen = false; done(a >= zone && a <= zone + width); };
+  const fin = () => { cancelAnimationFrame(raf); removeEventListener('keydown', kh, true); $('game-mini').classList.remove('show'); miniOpen = false; uiOpen = false; relockSoon(); done(a >= zone && a <= zone + width); };
   const kh = e => { if (e.key === 'e' || e.key === 'E' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fin(); } };
   addEventListener('keydown', kh, true); $('mbtn').onclick = fin;
 }

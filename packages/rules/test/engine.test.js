@@ -9,7 +9,8 @@ function wiredGarage(seed = 11) {
   HS.installSwitch(st, r.id, 'tor1');
   HS.cable(st, r.id, 'power', ups.id); HS.cable(st, r.id, 'cool', air.id); HS.cable(st, r.id, 'net', 'garage:coreA', 'cat6');
   for (let i = 0; i < 4; i++) HS.installServer(st, r.id, 'web1', i);
-  HS.patchAll(st, r.id);
+  HS.patchAll(st, r.id); HS.setupAll(st, r.id);
+  for (let i = 0; i < HS.SETUP_SECS + 1; i++) HS.tick(st);
   return { st, r, ups, air };
 }
 const run = (st, n) => { for (let i = 0; i < n; i++) HS.tick(st); };
@@ -18,7 +19,7 @@ describe('career state', () => {
   it('starts in the garage with a starter kit', () => {
     const st = HS.newCareer({ seed: 3, name: 'Test Co' });
     expect(st.money).toBe(25000);
-    expect(st.infra.map(x => x.kind).sort()).toEqual(['cool', 'gen', 'ups']);
+    expect(st.infra.map(x => x.kind).sort()).toEqual(['cool', 'gen', 'heat', 'ups']);
     expect(st.sites.garage.open).toBe(true);
     expect(st.name).toBe('Test Co');
   });
@@ -50,8 +51,9 @@ describe('a working rack', () => {
   it('wins an RFP and earns money from it', () => {
     const { st, r } = wiredGarage();
     run(st, 60);
-    const f = st.rfps.find(x => x.rep <= st.rep);
+    const f = st.rfps[0];
     expect(f).toBeTruthy();
+    f.rep = 0; f.sla = 99;
     // a cheap bid with the rival made expensive always wins
     f.rivalBid = 1.5;
     const res = HS.bidRfp(st, f.id, 0.8, 'garage');
@@ -179,7 +181,217 @@ describe('traffic, idle pay and results', () => {
       st.racks.forEach(rk => rk.bays.forEach(x => x && x.broken && HS.repair(st, x.id)));
       st.infra.forEach(x => x.broken && HS.repair(st, x.id));
     }
-    expect(st.t).toBe(6 * HS.DAY);
+    expect(st.t).toBe(6 * HS.DAY + HS.SETUP_SECS + 1);
     expect(Number.isFinite(st.money)).toBe(true);
+  });
+});
+
+describe('rear network jacks and two switches', () => {
+  it('gives web servers 2 jacks and GPU and storage servers 4', () => {
+    expect(HS.jackCount('web1')).toBe(2);
+    expect(HS.jackCount('gpu1')).toBe(4);
+    expect(HS.jackCount('sto1')).toBe(4);
+  });
+
+  it('runs a link at the slowest of card, cable and switch port', () => {
+    const { st, r } = wiredGarage();
+    const d = r.bays[0];
+    expect(HS.linkGbps(r, d, d.links[0])).toBe(1);           // 1G card into a 10G port
+    d.parts.nic = 3;                                           // 100G card, still a 10G switch
+    expect(HS.linkGbps(r, d, d.links[0])).toBe(10);
+    d.parts.cpu = 2; d.parts.ram = 2; d.parts.nic = 0;         // fast parts behind a 1G card are throttled
+    expect(HS.netFactor(st, r, d)).toBeLessThan(1);
+  });
+
+  it('fails over to the backup switch after a few seconds, or shares the load when the host says so', () => {
+    const { st, r } = wiredGarage();
+    st.money = 1e6;
+    HS.installSwitch(st, r.id, 'tor1', 'B');
+    expect(HS.cable(st, r.id, 'net', 'garage:coreB', 'cat6', null, null, 'B')).toBe(true);
+    expect(HS.patchAll(st, r.id)).toBe(4);
+    const d = r.bays[0];
+    expect(d.links.map(L => L.sw)).toEqual(['A', 'B']);
+    expect(HS.netOf(st, r, d).dual).toBe(true);
+    HS.tick(st);
+    r.tor.broken = true; HS.tick(st);
+    expect(r.fo).toBeGreaterThan(0);
+    expect(HS.netOf(st, r, d).up).toBe(false);                 // the gap while the backup takes over
+    run(st, HS.FAILOVER_SECS + 1);
+    expect(HS.netOf(st, r, d).up).toBe(true);
+    expect(HS.rackStatus(st, r)).toBe('');
+    r.tor.broken = false; HS.setFailover(st, 'share');
+    expect(HS.netOf(st, r, d).gbps).toBe(2);                   // both 1G jacks carry traffic
+  });
+
+  it('counts only servers wired to both switches for a 99.99% customer', () => {
+    const { st, r } = wiredGarage();
+    st.money = 1e6; st.rep = 100;
+    const cu = HS.signCustomer(st, 'c7', 'garage');
+    r.bays.forEach(d => d && HS.assign(st, d.id, { cust: cu.id, app: 0 }));
+    HS.tick(st);
+    expect(cu.apps[0].delivered).toBe(0);
+    HS.installSwitch(st, r.id, 'tor1', 'B'); HS.cable(st, r.id, 'net', 'garage:coreB', 'cat6', null, null, 'B'); HS.patchAll(st, r.id);
+    HS.tick(st);
+    expect(cu.apps[0].delivered).toBeGreaterThan(0);
+  });
+});
+
+describe('management network', () => {
+  it('needs the purple cable, a linked management switch and the management core for remote tools', () => {
+    const { st, r } = wiredGarage();
+    const d = r.bays[0];
+    expect(HS.serverOp(st, d.id, 'reboot', true)).toBe(false);
+    HS.installSwitch(st, r.id, 'mgmt1'); HS.patchAll(st, r.id);
+    expect(d.mg).not.toBeNull();
+    expect(HS.managed(st, r, d)).toBe(false);
+    HS.buyNetGear(st, 'garage', 'mgmtcore'); expect(HS.mgmtUplink(st, r.id)).toBe(true);
+    expect(HS.managed(st, r, d)).toBe(true);
+    d.hung = true; HS.tick(st);
+    expect(st.tickets.some(t => t.key === 'hung:' + d.id)).toBe(true);
+    expect(HS.serverOp(st, d.id, 'reboot', true)).toBe(true);
+    run(st, HS.REBOOT_SECS + 1);
+    expect(d.hung).toBe(false);
+  });
+
+  it('new servers need setting up, at the rack or remotely, and technicians skip unmanaged servers', () => {
+    const { st, r } = wiredGarage();
+    const d = HS.installServer(st, r.id, 'web1', 5);
+    expect(d.setup).toBe(false);
+    HS.hireTech(st); r.bays[0].broken = true;
+    run(st, 60);
+    expect(r.bays[0].broken).toBe(true);                       // no management cable: the technician never sees it
+    expect(d.setup).toBe(false);
+    HS.installSwitch(st, r.id, 'mgmt1'); HS.buyNetGear(st, 'garage', 'mgmtcore'); HS.mgmtUplink(st, r.id); HS.patchAll(st, r.id);
+    run(st, 60);
+    expect(r.bays[0].broken).toBe(false);
+    expect(d.setup).toBe(true);
+  });
+});
+
+describe('spare parts and upgrades', () => {
+  it('orders parts to the dock, shelves them, fits them and keeps the old part', () => {
+    const { st, r } = wiredGarage();
+    st.money = 1e6; st.level = 6; st.freeUnlock = true;
+    const d = r.bays[0];
+    expect(HS.fitPart(st, d.id, 'cpu', 1)).toBe(false);        // nothing on the shelf yet
+    const o = HS.orderPart(st, 'cpu', 1, 2, 'garage');
+    expect(HS.stockOrder(st, o.id)).toBe(false);               // still on the truck
+    run(st, HS.PART_DELIVERY);
+    expect(HS.stockOrder(st, o.id)).toBe(true);
+    expect(st.spares['cpu:1']).toBe(2);
+    expect(HS.fitPart(st, d.id, 'cpu', 1)).toBe(true);
+    expect(d.buildLeft).toBe(HS.PART_SECS);                    // inside part: the server is down for a moment
+    expect(st.spares['cpu:0']).toBe(1);
+    HS.orderPart(st, 'disk', 1, 1, 'garage'); run(st, HS.PART_DELIVERY + 16); st.orders.slice().forEach(x => HS.stockOrder(st, x.id));
+    d.broken = false;
+    expect(HS.fitPart(st, d.id, 'disk', 1)).toBe(true);
+    expect(d.buildLeft || 0).toBe(0);                          // drives swap live
+    expect(HS.sellSpare(st, 'cpu:0', 1)).toBeGreaterThan(0);
+  });
+
+  it('copies one server\'s setup to matching servers as queued jobs', () => {
+    const { st, r } = wiredGarage();
+    st.money = 1e6; st.level = 6; st.freeUnlock = true;
+    r.bays[0].parts.ram = 1;
+    const res = HS.copySetup(st, r.bays[0].id);
+    expect(res.jobs).toBe(3);
+    expect(st.orders[0].n).toBe(3);
+    run(st, HS.PART_DELIVERY + 1); HS.stockOrder(st, st.orders[0].id);
+    expect(HS.doJob(st, st.jobs[0].id)).toBe(true);
+    expect(st.jobs).toHaveLength(2);
+    expect(r.bays[1].parts.ram).toBe(1);
+  });
+});
+
+describe('yard power and chilled water', () => {
+  it('needs a busway and a tap box to power a rack, and trips a tap box that is too small', () => {
+    const { st, r, ups } = wiredGarage();
+    expect(r.taps.A.t).toBe(0);
+    const r2 = HS.buyRack(st, 'GA', 1);
+    delete st.bus['GA:A'];
+    expect(HS.cable(st, r2.id, 'power', ups.id)).toBe(false);
+    expect(HS.buyBusway(st, 'GA', 'A', ups.id)).toBe(true);
+    expect(HS.tapRack(st, r2.id, 'A', 1)).toBe(true);
+    HS.TAPS[0].kw = 0.5; HS.tick(st); HS.TAPS[0].kw = 5;
+    expect(r.taps.A.trip).toBe(true);
+    expect(HS.rackStatus(st, r)).toBe('Tap box breaker tripped');
+    expect(HS.resetTap(st, r.id, 'A')).toBe(true);
+  });
+
+  it('holds on UPS batteries in an outage until someone throws the transfer lever', () => {
+    const { st, ups } = wiredGarage();
+    const S = st.sites.garage;
+    S.grid.up = false; S.grid.left = 500; st.infra.find(x => x.kind === 'gen').state = 'starting';
+    run(st, 40);
+    expect(S.pw.A.pos).toBe('grid');
+    expect(ups.charge).toBeLessThan(1);
+    expect(st.tickets.some(t => t.key === 'lever:garageA' && !t.closed)).toBe(true);
+    const low = ups.charge;
+    expect(HS.throwLever(st, 'garage', 'A', 'gen')).toBe(true);
+    run(st, 30);
+    expect(ups.charge).toBeGreaterThan(low);
+    expect(S.pw.A.in).toBe(1);
+  });
+
+  it('an automatic transfer switch moves to the generators by itself', () => {
+    const { st } = wiredGarage();
+    const S = st.sites.garage; st.money = 1e6; st.level = 5;
+    expect(HS.buyAts(st, 'garage', 'A')).toBe(true);
+    S.grid.up = false; S.grid.left = 200; st.infra.find(x => x.kind === 'gen').state = 'starting';
+    run(st, 30);
+    expect(S.pw.A.pos).toBe('gen');
+    S.grid.left = 1; run(st, 3);
+    expect(S.pw.A.pos).toBe('grid');
+  });
+
+  it('caps indoor cooling at what the yard can reject, and needs pipes to the loop', () => {
+    const { st, r, air } = wiredGarage();
+    run(st, 5);
+    expect(air.cap).toBeGreaterThan(0);
+    st.infra.find(x => x.kind === 'heat').broken = true;
+    run(st, 3);
+    expect(st.sites.garage.loopF).toBeLessThan(1);
+    st.money = 1e6;
+    const a2 = HS.buyInfra(st, 'air1', 1, 'garage');
+    HS.cable(st, r.id, 'cool', a2.id); HS.tick(st);
+    expect(a2.cap).toBe(0);
+    expect(HS.buyPipe(st, a2.id)).toBe(true);
+  });
+
+  it('refills the yard tank by fuel truck and wears outdoor gear with the weather', () => {
+    const { st } = wiredGarage();
+    const S = st.sites.garage; S.tank = 0.1; st.money = 1e6;
+    expect(HS.orderFuel(st, 'garage')).toBe(true);
+    run(st, 31);
+    expect(S.tank).toBe(1);
+    const g = st.infra.find(x => x.kind === 'gen');
+    run(st, 200);
+    expect(g.wear).toBeGreaterThan(0);
+    g.wear = 0.9; expect(HS.serviceGear(st, g.id)).toBe(true);
+    expect(g.wear).toBe(0);
+  });
+});
+
+describe('old saves', () => {
+  it('upgrades a career from before the yard without taking anything offline', () => {
+    const { st, r } = wiredGarage();
+    // strip it back to the old shape
+    const old = JSON.parse(JSON.stringify(st));
+    delete old.v; delete old.bus; delete old.spares; delete old.orders; delete old.jobs; delete old.shelves;
+    Object.values(old.sites).forEach(S => { delete S.pw; delete S.tank; });
+    old.infra = old.infra.filter(x => x.kind !== 'heat'); old.infra.forEach(x => { delete x.side; delete x.wired; delete x.pipe; delete x.wear; });
+    old.racks.forEach(q => { delete q.torB; delete q.mgmt; delete q.taps; q.feeds = q.feeds.filter(Boolean); q.bays.forEach(d => { if (d) { delete d.links; delete d.mg; delete d.setup; delete d.parts.nic; delete d.parts.fan; } }); });
+    HS.migrate(old);
+    const q = old.racks[0];
+    expect(old.v).toBe(2);
+    expect(q.mgmt.wired).toBe(true);
+    expect(q.bays[0].links[0]).toMatchObject({ sw: 'A' });
+    expect(old.sites.garage.pw.A.ats).toBe(true);
+    expect(old.infra.some(x => x.kind === 'heat')).toBe(true);
+    run(old, 20);
+    expect(HS.rackStatus(old, q)).toBe('');
+    expect(HS.managed(old, q, q.bays[0])).toBe(true);
+    let n = 0; old.racks.forEach(x => x.bays.forEach(d => { if (d && HS.powered(old, x, d) && HS.netOf(old, x, d).up) n++; }));
+    expect(n).toBe(4);
   });
 });

@@ -62,7 +62,7 @@ export async function saveCareer(f: SaveFile) {
 }
 
 export async function loadCareer(ownerId: string, id: string): Promise<SaveFile | null> {
-  try { return JSON.parse(await fs.readFile(fileFor(ownerId, id), 'utf8')); } catch { return null; }
+  try { const f = JSON.parse(await fs.readFile(fileFor(ownerId, id), 'utf8')); if (f && f.state) HS.migrate(f.state); /* saves from before the yard update */ return f; } catch { return null; }
 }
 
 export async function deleteCareer(ownerId: string, id: string) {

@@ -11,5 +11,9 @@ export const ACTIONS = [
   'createSubnet', 'addRule', 'removeRule', 'addRule443', 'addRuleSsh', 'blockAttack', 'startProject', 'boostProject', 'upgradePart', 'addPsu',
   'repair', 'replace', 'refuel', 'swapFilter', 'swapBattery', 'resetBreaker', 'resetGenerator', 'testGenerators', 'hireTech',
   'patchServer', 'unpatchServer', 'patchAll', 'buyLicense', 'buyFloor', 'orderKit', 'placeKit', 'openSite', 'buyFiber',
+  'patchJack', 'unpatchJack', 'patchMgmt', 'unpatchMgmt', 'mgmtUplink', 'setFailover', 'serverOp', 'setupAll',
+  'buyShelf', 'orderPart', 'stockOrder', 'fitPart', 'sellSpare', 'copySetup', 'doJob', 'cancelJobs',
+  'buyTransformer', 'setBreaker', 'buyRun', 'buyAts', 'throwLever', 'resetSide', 'buyBusway', 'tapRack', 'untapRack', 'resetTap', 'setLabel',
+  'buyPipe', 'serviceGear', 'orderFuel',
   'dedicate', 'claimTicket', 'scrubDdos', 'bidRfp', 'declineRfp', 'sellDevice', 'buyRefurb',
 ];

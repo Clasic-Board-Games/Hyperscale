@@ -39,6 +39,11 @@ switchgear with sized breakers, UPS, overhead busway and tap boxes, once for sid
 transfer lever until an automatic transfer switch is bought; chilled-water loop, fuel truck and weather wear.
 Old saves are migrated on load (`HS.migrate`) and keep running.
 
+**True 42U racks (v5):** a rack fills by rack unit, not by fixed bays. U39 to U42 hold ToR A, the cable manager,
+ToR B and the management switch; servers (1U, 2U or 4U), firewalls (1U to 3U) and a 2U rack UPS share the 38U below.
+New gear stacks into the lowest free space that fits and can be moved to any free U. Space, tap-box power, cooling
+per rack and free switch ports are the limits. Saves from before are compacted on load.
+
 ## Run it locally
 
 ```

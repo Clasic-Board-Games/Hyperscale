@@ -39,6 +39,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .vc .nm{font-weight:700;font-size:13px}.vc .rl{font-size:11px;color:var(--mut)}
 .vc .mic{margin-left:auto;width:18px;height:18px;opacity:.8}
 #feed{top:64px;right:12px;width:330px;display:flex;flex-direction:column;gap:6px;pointer-events:none}
+#jobs{left:12px;bottom:70px;width:260px;padding:8px 11px;border-radius:10px;background:#0b1320e0;border:1px solid #ffb02088;font-size:13px;line-height:1.5;pointer-events:none}
+#jobs b{color:#ffe3ad}
+@media(max-width:820px){#jobs{bottom:auto;top:52px;left:8px;width:200px;font-size:12px}}
 .ev{padding:7px 11px;border-radius:10px;background:#0b1320e0;border-left:0;border:1px solid #22344c;font-size:13px;animation:rise .25s ease-out}
 .ev.bad{border-color:#ff576788;color:#ffd0d5}.ev.good{border-color:#2fe08a88;color:#c8ffe2}.ev.warn{border-color:#ffb02088;color:#ffe3ad}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
@@ -123,6 +126,7 @@ input{font:600 14px Inter}
   <button class="pill off" id="bCam" aria-label="Camera off">CAM OFF</button>
   <button class="pill" id="bAV" aria-label="Audio and video settings">A/V</button>
   <button class="pill" id="bGfx" aria-label="Graphics quality">GFX</button>
+  <button class="pill" id="bSnd" aria-label="Game sound on or off">SND</button>
   <button class="pill" id="bFs" aria-label="Full screen">FULL</button>
   <button class="pill" id="bPager" aria-label="Pager tickets">PAGER</button>
   <button class="pill" id="bTab">Tablet [T]</button>
@@ -130,6 +134,7 @@ input{font:600 14px Inter}
 </div>
 <div class="hud" id="voice" style="display:none"></div>
 <div class="hud" id="feed" style="display:none"></div>
+<div class="hud" id="jobs" style="display:none"></div>
 <div class="hud" id="approve" style="display:none;top:120px;left:50%;transform:translateX(-50%);width:min(420px,90vw);display:none;flex-direction:column;gap:6px"></div>
 <svg class="hud" id="cross" viewBox="0 0 22 22" aria-hidden="true" style="display:none"><circle cx="11" cy="11" r="3" fill="none" stroke="#eaf4ff" stroke-width="1.6"/><path d="M11 0v6M11 16v6M0 11h6M16 11h6" stroke="#eaf4ff99" stroke-width="1.4"/></svg>
 <div class="hud" id="look"></div>

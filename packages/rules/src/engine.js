@@ -610,7 +610,28 @@ const root = {};
   function resetBreaker(st, xid) { const x = infra(st, xid); if (!x || !x.tripped) return false; x.tripped = false; return true; }
   const resetGenerator = resetBreaker;
   function testGenerators(st, site) { const gs = st.infra.filter(g => g.site === site && g.kind === 'gen' && !g.broken && !cat(g.model).prime); gs.forEach(g => { g.state = 'starting'; g.startLeft = cat(g.model).start; g.test = 30 + cat(g.model).start; }); return gs.length > 0; }
-  function hireTech(st) { st.staff.techs++; say(st, 'Hired a technician ($' + TECH_SALARY + '/s)'); }
+  // ---- technicians: each one has a skill, a home site and a level that grows with every repair ----
+  const TECH_SKILLS = { hw: 'Hardware', net: 'Network', pwr: 'Power and cooling' }, TECH_NAMES = ['Riley', 'Sam', 'Jordan', 'Casey', 'Morgan', 'Alex', 'Taylor', 'Quinn', 'Avery', 'Drew', 'Jamie', 'Reese'];
+  const TECH_MAX_LVL = 5, TECH_XP = 4, TECH_RETRAIN = 1500, TECH_MAX = 12;
+  function team(st) { const S = st.staff; S.team = S.team || []; while (S.team.length < (S.techs || 0)) { const n = (S.teamN = (S.teamN || 0) + 1); S.team.push({ id: 'K' + n, name: TECH_NAMES[(n - 1) % TECH_NAMES.length], skill: ['hw', 'net', 'pwr'][(n - 1) % 3], site: 'any', xp: 0, lvl: 1 }); } S.techs = S.team.length; return S.team; }
+  function hireTech(st, skill, site) { const T = team(st); if (T.length >= TECH_MAX) return null; const n = (st.staff.teamN = (st.staff.teamN || 0) + 1);
+    const k = { id: 'K' + n, name: TECH_NAMES[(n - 1) % TECH_NAMES.length], skill: TECH_SKILLS[skill] ? skill : 'hw', site: st.sites[site] && st.sites[site].open ? site : 'any', xp: 0, lvl: 1 };
+    T.push(k); st.staff.techs = T.length; say(st, `Hired ${k.name}, a ${TECH_SKILLS[k.skill].toLowerCase()} technician ($${TECH_SALARY}/s)`); return k; }
+  function assignTech(st, tid, site) { const k = team(st).find(x => x.id === tid); if (!k || !(site === 'any' || (st.sites[site] && st.sites[site].open))) return false; k.site = site; return true; }
+  function trainTech(st, tid, skill) { const k = team(st).find(x => x.id === tid); if (!k || !TECH_SKILLS[skill] || k.skill === skill || !spend(st, TECH_RETRAIN)) return false; k.skill = skill; say(st, `${k.name} retrained as a ${TECH_SKILLS[skill].toLowerCase()} technician`, 'good'); return true; }
+  function fireTech(st, tid) { const T = team(st), i = T.findIndex(x => x.id === tid); if (i < 0) return false; const k = T[i]; T.splice(i, 1); st.staff.techs = T.length; st.techJobs = (st.techJobs || []).filter(j => j.tech !== tid); say(st, `${k.name} left the company`); return true; }
+  // seconds one technician needs for one repair: the right skill and a higher level are faster, covering every site is slower
+  function techSecs(k, kind) { return Math.max(5, Math.round((k.skill === kind ? 12 : 20) * (1 - 0.1 * (k.lvl - 1)) + (k.site === 'any' ? 4 : 0))); }
+  function tickTechs(st, broken) {
+    const T = team(st); st.techJobs = (st.techJobs || []).filter(j => T.some(k => k.id === j.tech));
+    st.techJobs = st.techJobs.filter(j => { if (--j.left > 0) return true; const k = T.find(x => x.id === j.tech);
+      if (repair(st, j.id) && k) { k.xp++; k.jobs = (k.jobs || 0) + 1; if (k.lvl < TECH_MAX_LVL && k.xp >= TECH_XP * k.lvl) { k.xp = 0; k.lvl++; say(st, `${k.name} reached level ${k.lvl}: repairs are faster`, 'good'); } } return false; });
+    const open = broken.filter(b => !st.techJobs.some(j => j.id === b.id));
+    // first every free technician takes a job in their own skill, then the rest take whatever is left
+    [true, false].forEach(own => T.filter(k => !st.techJobs.some(j => j.tech === k.id)).sort((a, b) => b.lvl - a.lvl).forEach(k => {
+      const b = open.find(x => !x.taken && (k.site === 'any' || k.site === x.site) && (!own || x.kind === k.skill)); if (!b) return;
+      b.taken = true; st.techJobs.push({ id: b.id, left: techSecs(k, b.kind), tech: k.id }); }));
+  }
 
   // ---- lookups --------------------------------------------------------
   function rack(st, rid) { return st.racks.find(r => r.id === rid); }
@@ -818,14 +839,12 @@ const root = {};
     st.racks.forEach(r => rackUps(r).forEach(x => fail(x, cat(x.model).life, `Rack UPS in ${r.label}`)));
     st.fws.forEach(f => { const was = f.broken; fail(f, cat(f.model).life, `${cat(f.model).name} at ${siteLabel(f.site)}`); if (!was && f.broken && fwUp(st, f.site).length) say(st, 'HA failover: the standby firewall took over', 'good'); });
     if (st.staff.techs) {
-      st.techJobs = st.techJobs || [];
-      st.techJobs = st.techJobs.filter(j => { j.left--; if (j.left <= 0) { repair(st, j.id); return false; } return true; });
       const brokenIds = [];
       // technicians work from the management network: servers without a live management cable are skipped
-      st.racks.forEach(r => { [r.tor, r.torB, r.mgmt].forEach(s2 => s2 && s2.broken && brokenIds.push(s2.id)); r.bays.forEach(d => d && d.broken && managed(st, r, d) && brokenIds.push(d.id)); });
+      st.racks.forEach(r => { [r.tor, r.torB, r.mgmt].forEach(s2 => s2 && s2.broken && brokenIds.push({ id: s2.id, site: r.site, kind: 'net' })); r.bays.forEach(d => d && d.broken && managed(st, r, d) && brokenIds.push({ id: d.id, site: r.site, kind: 'hw' })); });
       techChores(st);
-      st.infra.forEach(x => x.broken && brokenIds.push(x.id)); st.cores.forEach(c => c.broken && brokenIds.push(c.id)); st.fws.forEach(f => f.broken && brokenIds.push(f.id));
-      brokenIds.filter(i => !st.techJobs.some(j => j.id === i)).slice(0, st.staff.techs - st.techJobs.length).forEach(i => st.techJobs.push({ id: i, left: 20 }));
+      st.infra.forEach(x => x.broken && brokenIds.push({ id: x.id, site: x.site, kind: 'pwr' })); st.cores.forEach(c => c.broken && brokenIds.push({ id: c.id, site: c.site, kind: 'net' })); st.fws.forEach(f => f.broken && brokenIds.push({ id: f.id, site: f.site, kind: 'net' }));
+      tickTechs(st, brokenIds);
       st.money -= TECH_SALARY * st.staff.techs; st.ledger.salary += TECH_SALARY * st.staff.techs;
     }
 
@@ -840,8 +859,8 @@ const root = {};
       const open = cu.reqs.filter(r => r.open).length + (cu.apps.some(a => a.ruleOk) && st.attacks.some(x => x.open && x.site === cu.site) ? 1 : 0);
       const pay = base * cu.pay * Math.max(0, 1 - 0.25 * open);
       cu.rate = pay; income += pay;
-      if (full) { st.rep = Math.min(100, st.rep + 0.02); cu.unmetFor = 0; }
-      else { cu.unmetFor++; if (cu.unmetFor > 120) st.rep = Math.max(0, st.rep - 0.03); }
+      if (full) { st.rep = Math.min(100, st.rep + 0.02); cu.unmetFor = 0; cu.happyFor = (cu.happyFor || 0) + 1; }
+      else { cu.happyFor = 0; cu.unmetFor++; if (cu.unmetFor > 120) st.rep = Math.max(0, st.rep - 0.03); }
       const S2 = cu.sla; if (st.t >= S2.start) { S2.totT++; if (full) S2.upT++; S2.income += pay;
         if (S2.totT >= SLA_TERM) { const pct = S2.upT / S2.totT * 100;
           if (pct >= S2.target) { S2.renewals++; cu.pay = +(cu.pay * 1.08).toFixed(3); st.rep = Math.min(100, st.rep + 3); st.money += 3000; st.xp += 250; say(st, `${cu.name} renewed: ${pct.toFixed(2)}% uptime beat the ${S2.target}% SLA. Pay +8%, +$3,000`, 'good'); }
@@ -850,6 +869,7 @@ const root = {};
             say(st, `${cu.name} SLA missed (${pct.toFixed(2)}% of ${S2.target}%). Service credit -$${credit.toLocaleString()}. Miss again and they leave.`, 'bad'); }
           Object.assign(S2, { start: st.t, upT: 0, totT: 0, income: 0 }); } }
     });
+    tickGrowth(st);
     if (st.customers.length) { st.upHist.push(st.customers.every(c => c.apps.every(a => a.ok)) ? 1 : 0); if (st.upHist.length > DAY) st.upHist.shift(); }
     st.ledger.contracts += income;
     let spot = 0; eachOnline(st, d => { if (!d.assign && spec(d).iops) spot += spec(d).iops / 1000 * PAY_PER_KIOPS * SPOT_RATE; });
@@ -1282,6 +1302,78 @@ const root = {};
   // v3: racks fill by rack unit. Old racks had 8 fixed bays; their servers keep everything and slide down to close the gaps.
   function migrateUnits(st) { st.racks.forEach(r => { r.gear = r.gear || []; if (r.bays.length === RACK_U) return; const devs = r.bays.filter(Boolean); r.bays = Array(RACK_U).fill(null); let p = 0;
       devs.forEach(d => { const n = uOf(d.model); if (p + n <= RACK_U) { r.bays[p] = d; p += n; } }); }); st.v = 3; return st; }
+  // ---- customer growth: a customer who has been fully served for a while asks for more; a small job can become a full contract ----
+  const GROW_AFTER = 240, GROW_LIFE = 300, GROW_MAX = 4, GROW_GRACE = 120;
+  const roundNeed = (type, v) => type === 'S' ? Math.max(5, Math.round(v / 5) * 5) : Math.max(500, Math.round(v / 500) * 500);
+  function tickGrowth(st) {
+    st.customers.forEach(cu => {
+      if (cu.grow) { if (st.t >= cu.grow.expires) { say(st, `${cu.name} withdrew the request for more capacity`); delete cu.grow; cu.happyFor = 0; } return; }
+      if ((cu.happyFor || 0) < GROW_AFTER) return;
+      if (cu.small) { const a = cu.apps[0]; cu.grow = { kind: 'contract', app: 0, add: roundNeed(a.type, a.need), pay: 1.1, sla: 99.9, bonus: 1500, expires: st.t + GROW_LIFE };
+        say(st, `${cu.name} is happy and offers a full contract: ${a.type === 'S' ? cu.grow.add + ' TB' : cu.grow.add.toLocaleString() + ' IOPS'} more, better pay, 99.9% SLA`, 'good'); st.events.push({ type: 'grow', cust: cu.id }); return; }
+      if ((cu.grown || 0) >= GROW_MAX) return;
+      let i = 0; cu.apps.forEach((a, j) => { if (a.need > cu.apps[i].need && a.type !== 'S') i = j; }); i = ((cu.grown || 0) + i) % cu.apps.length; const a = cu.apps[i];
+      cu.grow = { kind: 'grow', app: i, add: roundNeed(a.type, a.need * 0.25), pay: +(cu.pay * 1.04).toFixed(3), bonus: 500, expires: st.t + GROW_LIFE };
+      say(st, `${cu.name} is growing and wants ${a.type === 'S' ? cu.grow.add + ' TB' : cu.grow.add.toLocaleString() + ' IOPS'} more ${APPS[a.type].name}`, 'good'); st.events.push({ type: 'grow', cust: cu.id });
+    });
+  }
+  function answerGrowth(st, cid, yes) {
+    const cu = st.customers.find(c => c.id === cid); if (!cu || !cu.grow) return false; const g = cu.grow; delete cu.grow; cu.happyFor = 0;
+    if (!yes) { say(st, `Told ${cu.name} not right now. They will ask again later.`); return true; }
+    const a = cu.apps[g.app]; a.need += g.add; cu.pay = g.pay; cu.grown = (cu.grown || 0) + 1; st.money += g.bonus; st.xp += 100; st.rep = Math.min(100, st.rep + 1);
+    cu.sla.start = Math.max(cu.sla.start, st.t + GROW_GRACE);                     // time to add the servers before the SLA clock runs again
+    if (g.kind === 'contract') { cu.small = false; cu.wasSmall = true; cu.sla.target = g.sla; st.stats.upsells = (st.stats.upsells || 0) + 1; say(st, `${cu.name} signed a full contract: +$${g.bonus.toLocaleString()}. Add capacity within ${GROW_GRACE} s.`, 'good'); }
+    else say(st, `${cu.name} grew: +$${g.bonus}. Add capacity within ${GROW_GRACE} s.`, 'good');
+    return true;
+  }
+
+  // ---- move a server to another rack; its cables come off and are run again in the new rack ----
+  function moveToRack(st, devId, rackId) {
+    const from = rackOf(st, devId), to = rack(st, rackId), d = device(st, devId); if (!from || !to || !d || from === to || !d.links) return false;
+    const n = uOf(d.model), at = freeU(to, n); if (at < 0) return false;
+    unpatchServer(st, devId); unpatchMgmt(st, devId); from.bays[from.bays.indexOf(d)] = null; to.bays[at] = d; const wired = patchAll(st, to.id);
+    say(st, `Moved ${cat(d.model).name} from ${from.label} to ${to.label} U${at + 1}${wired ? ', cabled' : '. Cable it to a switch there.'}`, 'good'); return true;
+  }
+
+  // ---- rack templates: save a rack's servers, parts and switches, then stamp them onto another rack ----
+  const TPL_MAX = 8;
+  function saveTemplate(st, rackId, name) {
+    const r = rack(st, rackId); if (!r) return null; st.templates = st.templates || [];
+    const items = []; r.bays.forEach((d, i) => { if (d && d.links) items.push({ m: d.model, u: i, parts: Object.assign({}, d.parts), psu: d.psu }); }); if (!items.length) return null;
+    if (st.templates.length >= TPL_MAX) st.templates.shift();
+    const t = { id: sid(st, 'P'), name: String(name || 'Rack ' + r.label).slice(0, 24), items, tor: r.tor ? r.tor.model : null, torB: r.torB ? r.torB.model : null, mgmt: r.mgmt ? r.mgmt.model : null };
+    st.templates.push(t); say(st, `Saved rack template "${t.name}" (${items.length} servers)`, 'good'); return t;
+  }
+  function dropTemplate(st, tid) { const n = (st.templates || []).length; st.templates = (st.templates || []).filter(t => t.id !== tid); return st.templates.length < n; }
+  function templateCost(st, tid, rackId) {
+    const t = (st.templates || []).find(x => x.id === tid), r = rack(st, rackId); if (!t) return 0; let c = 0;
+    if (!r || !r.tor) c += t.tor ? cat(t.tor).price : 0; if (!r || !r.torB) c += t.torB ? cat(t.torB).price : 0; if (!r || !r.mgmt) c += t.mgmt ? cat(t.mgmt).price : 0;
+    t.items.forEach(it => { c += cat(it.m).price; const base = { nic: cat(it.m).nic || 0 }; Object.keys(it.parts).forEach(sl => { const tier = it.parts[sl]; if (PARTS[sl] && tier > (base[sl] || 0) && PARTS[sl][tier]) c += PARTS[sl][tier].p; }); });
+    return c;
+  }
+  function applyTemplate(st, tid, rackId) {
+    const t = (st.templates || []).find(x => x.id === tid), r = rack(st, rackId); if (!t || !r) return null; let added = 0, skipped = 0; const m0 = st.money;
+    if (t.tor && !r.tor) installSwitch(st, r.id, t.tor, 'A'); if (t.torB && !r.torB) installSwitch(st, r.id, t.torB, 'B'); if (t.mgmt && !r.mgmt) installSwitch(st, r.id, t.mgmt);
+    st.jobs = st.jobs || [];
+    t.items.forEach(it => { const n = uOf(it.m), at = fitsAt(r, it.u, n) ? it.u : freeU(r, n); const d = at >= 0 ? installServer(st, r.id, it.m, at) : null; if (!d) { skipped++; return; } added++;
+      partSlots(d).forEach(sl => { const tier = it.parts[sl] || 0; if (tier > (d.parts[sl] || 0)) st.jobs.push({ id: id(st, 'J'), dev: d.id, slot: sl, tier }); }); });
+    const fitted = runJobs(st), o = orderForJobs(st, r.site); patchAll(st, r.id);
+    say(st, `Template "${t.name}" on ${r.label}: ${added} server${added === 1 ? '' : 's'} added${skipped ? `, ${skipped} skipped (no room, locked or no money)` : ''}${o.cost ? ', upgrade parts ordered and will fit themselves' : ''}`, added ? 'good' : 'warn');
+    return { added, skipped, fitted, short: o.short, cost: m0 - st.money };
+  }
+
+  // ---- crew tasks: ask a crewmate to do something at a rack; everyone sees the list ----
+  const TASK_MAX = 20;
+  function addTask(st, text, to, by, rackId) {
+    text = String(text || '').trim().slice(0, 60); if (!text) return null; st.tasks = st.tasks || []; const r = rackId ? rack(st, rackId) : null;
+    st.tasks = st.tasks.filter(t => !t.done || st.t - t.doneAt < 120); if (st.tasks.filter(t => !t.done).length >= TASK_MAX) return null;
+    const t = { id: sid(st, 'Q'), text, to: String(to || '').slice(0, 24), by: String(by || '').slice(0, 24), rack: r ? r.id : null, site: r ? r.site : null, at: st.t, done: false };
+    st.tasks.push(t); say(st, `${t.by || 'Someone'} asked ${t.to || 'the crew'}: ${text}${r ? ' (rack ' + r.label + ')' : ''}`, 'warn'); st.events.push({ type: 'task', id: t.id, to: t.to }); return t;
+  }
+  function doneTask(st, tid, who) { const t = (st.tasks || []).find(x => x.id === tid && !x.done); if (!t) return false; t.done = true; t.doneAt = st.t; t.doneBy = String(who || '').slice(0, 24); st.xp += 15; say(st, `${t.doneBy || 'Someone'} finished: ${t.text}`, 'good'); return true; }
+  function dropTask(st, tid) { const n = (st.tasks || []).length; st.tasks = (st.tasks || []).filter(t => t.id !== tid); return st.tasks.length < n; }
+
+
   function migrate(st) {
     if (st.v === 3) return st; if (st.v === 2) return migrateUnits(st);
     st.failover = st.failover || 'standby'; st.spares = st.spares || {}; st.orders = st.orders || []; st.jobs = st.jobs || []; st.bus = st.bus || {}; st.labels = st.labels || {}; if (st.shelves == null) st.shelves = 1;
@@ -1331,7 +1423,8 @@ const root = {};
     jackCount, sw, swUp, nicGbps, bestCable, linkGbps, patchJack, unpatchJack, patchMgmt, unpatchMgmt, mgmtUplink, netOf, bwNeed, netFactor, setFailover, managed, serverOp, setupAll, allSw, feedLive, liveFeeds, swWatts,
     spareKey, spareCount, shelfRoom, onOrder, buyShelf, orderPart, stockOrder, fitPart, spareValue, sellSpare, copySetup, orderFit, runJobs, doJob, cancelJobs,
     buyTransformer, setBreaker, runInfo, runPrice, buyRun, buyAts, throwLever, resetSide, busLen, busPrice, buyBusway, tapFor, tapRack, untapRack, resetTap, setLabel,
-    pipeLen, pipePrice, buyPipe, serviceGear, fuelPrice, orderFuel };
+    pipeLen, pipePrice, buyPipe, serviceGear, fuelPrice, orderFuel,
+    TECH_SKILLS, TECH_RETRAIN, TECH_MAX, TECH_MAX_LVL, TECH_SALARY, team, assignTech, trainTech, fireTech, techSecs, tickGrowth, answerGrowth, GROW_AFTER, GROW_GRACE, moveToRack, saveTemplate, dropTemplate, templateCost, applyTemplate, addTask, doneTask, dropTask };
 }
 export const HS = root.HS;
 export default HS;

@@ -109,7 +109,7 @@ export function server(model, o = {}) {
 }
 
 function internals(g, S, model, h, D) {
-  const cage = base === 'sto1' ? 0.3 : 0.17, zf = -cage - 0.012, ih = h - 0.006;
+  const cage = (S.like || model) === 'sto1' ? 0.3 : 0.17, zf = -cage - 0.012, ih = h - 0.006;
   // drives behind the carriers, then the backplane
   box(BW - 0.012, ih - 0.004, cage - 0.02, M.sheetDark, 0, h / 2, -0.02 - (cage - 0.02) / 2, g); box(BW - 0.006, ih - 0.004, 0.0016, M.pcb, 0, h / 2, -cage, g);
   // fan wall

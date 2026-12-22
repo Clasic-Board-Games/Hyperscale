@@ -6,6 +6,7 @@ import { HS as HSraw } from '@hyperscale/rules';
 import './brand.js';
 import { installV4, swKey } from './v4.js';
 import { installOffice } from './office.js';
+import { installCables } from './cables.js';
 import { makeSfx } from './sound.js';
 const SFX = makeSfx();
 // which sound a player action makes when it works
@@ -93,7 +94,7 @@ function tray(x, z, len, along, y, mat, wdt) { const w = wdt || 0.3; const g = n
   g.position.set(x, y, z); scene.add(g); return g; }
 const ROWZ = [-5.5, -1.5, 2.5];
 // every tray, duct and drop sits over the BACK of its row (rows 0 and 2 face +z, row 1 faces -z)
-ROWZ.forEach((z, i) => { const back = i === 1 ? 1 : -1; tray(0, z + back * 0.05, 9, 'x', 2.62, trayMat); tray(0, z + back * 0.2, 9, 'x', 2.78, fiberMat, 0.16); });
+// (the trays over each row are built by cables.js from the trays the crew has bought)
 tray(0, -4.2, 15, 'z', 2.55, trayMat); tray(0.3, -4.2, 15, 'z', 2.72, fiberMat, 0.16);
 tray(-10.5, -8.6, 21, 'x', 3.75, trayMat); tray(10.5, -8.6, 21, 'x', 3.75, trayMat);   // high so they never cross the customer wall
 
@@ -132,7 +133,7 @@ const FWPOS = [new THREE.Vector3(7.6, 0, -10.4), new THREE.Vector3(8.4, 0, -10.4
 const ISPPOS = new THREE.Vector3(-8.4, 0, -11.6);
 const VANPOS = new THREE.Vector3(-8.5, 0, 9.2);
 const U = 0.0445, BAY_Y0 = 0.16, BAY_H = 4 * U, TOR_Y = BAY_Y0 + 8 * BAY_H + 2.5 * U;
-const UNITS = { web1: 1, web2: 1, db1: 2, gpu1: 4, gpu2: 4, sto1: 4 };
+const UNITS = { web1: 1, web2: 1, web3: 1, db1: 2, db2: 2, gpu1: 4, gpu2: 4, sto1: 4, sto2: 4 };
 
 const M = {
   frame: new THREE.MeshStandardMaterial({ color: '#16181b', metalness: 0.55, roughness: 0.45 }),
@@ -169,14 +170,14 @@ function faceMat(model) {
   if (faceCache[model]) return faceCache[model];
   const u = UNITS[model], W = 512, H = Math.round(42 * u); const c = HSx.cat(model);
   const t = canvasTex(W, H, (g) => {
-    const metal = model.endsWith('2') ? '#4a4f56' : '#3c4046'; g.fillStyle = metal; g.fillRect(0, 0, W, H);
+    const metal = /[23]$/.test(model) ? '#4a4f56' : '#3c4046'; g.fillStyle = metal; g.fillRect(0, 0, W, H);
     g.fillStyle = '#25282c'; g.fillRect(0, 0, 18, H); g.fillRect(W - 18, 0, 18, H); // rack ears
     g.fillStyle = '#7c838b'; [[9, 8], [9, H - 8], [W - 9, 8], [W - 9, H - 8]].forEach(([x, y]) => { g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); });
     const sled = (x, y, w, h) => { g.fillStyle = '#1b1d20'; g.fillRect(x, y, w, h); g.fillStyle = '#5d636a'; g.fillRect(x + 1, y + 1, w - 2, 3); g.fillStyle = '#0e0f11'; for (let k = y + 6; k < y + h - 2; k += 4) g.fillRect(x + 2, k, w - 4, 1.5); g.fillStyle = '#9aa1a8'; g.fillRect(x + w / 2 - 3, y + h - 5, 6, 3); };
     const vents = (x0, x1, y0, y1, r) => { g.fillStyle = '#121315'; for (let y = y0; y < y1; y += r * 2.6) for (let x = x0 + ((y / (r * 2.6)) % 2) * r * 1.3; x < x1; x += r * 2.6) { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); } };
-    if (model === 'web1' || model === 'web2') { for (let i = 0; i < 10; i++) sled(26 + i * 26, 5, 22, H - 10); vents(300, 470, 8, H - 6, 2.2); }
-    else if (model === 'db1') { for (let i = 0; i < 24; i++) sled(24 + i * 17.5, 5, 15, H - 10); }
-    else if (model === 'sto1') { for (let r = 0; r < 4; r++) for (let k = 0; k < 3; k++) sled(26 + k * 152, 6 + r * (H - 10) / 4, 146, (H - 10) / 4 - 4); }
+    if (/^web/.test(model)) { for (let i = 0; i < 10; i++) sled(26 + i * 26, 5, 22, H - 10); vents(300, 470, 8, H - 6, 2.2); }
+    else if (/^db/.test(model)) { for (let i = 0; i < 24; i++) sled(24 + i * 17.5, 5, 15, H - 10); }
+    else if (/^sto/.test(model)) { for (let r = 0; r < 4; r++) for (let k = 0; k < 3; k++) sled(26 + k * 152, 6 + r * (H - 10) / 4, 146, (H - 10) / 4 - 4); }
     else { vents(28, 484, 10, H - 40, 4.2); g.fillStyle = '#22252a'; g.fillRect(26, H - 36, W - 52, 28); for (let i = 0; i < 4; i++) sled(36 + i * 34, H - 34, 28, 24); g.fillStyle = model === 'gpu2' ? '#7ac943' : '#bfc5cc'; g.fillRect(W - 140, H - 28, 96, 8); }
     g.fillStyle = '#d5d9de'; g.font = '700 9px Inter'; g.fillText(c.name.toUpperCase().slice(0, 22), 24, H - 2);
   });
@@ -251,6 +252,7 @@ function applySiteLook() {
 const world = { racks: {}, infra: {}, cores: {}, slots: {}, cables: [], fws: [], aisles: [], cableSig: '', zoneSig: '', fwSig: '', aisleSig: '' };
 let st = null;
 let pulledDev = null;   // the server slid out on its rails for upgrades
+const CAB = installCables({ HSx, scene, ROOM, ROWZ, PITCH, get st() { return st; }, curSite: () => curSite });
 const OFFICE = installOffice({ HSx, scene, hitList, ROOM, get st() { return st; } });
 const V4 = installV4({ HSx, scene, world, hitList, ROOM, VANPOS, M, get st() { return st; }, curSite: () => curSite, pulled: () => pulledDev, eye: () => { try { return P.pos; } catch (e) { return { x: 0, z: 0 }; } }, shadowDirty: () => { try { fx.shadowDirty = true; } catch (e) { /* not ready yet */ } }, gq: () => { try { return gq(); } catch (e) { return 1; } },
   drop, box, plane, label, led, faceMat, slotX, zZ, zoneOf, rowSpan, eastPos, westPos, fxRack: (r, g) => fxRack(r, g), shadowTag: g => shadowTag(g) });
@@ -348,7 +350,10 @@ const velcroGeo = new THREE.TorusGeometry(1, 0.22, 5, 10), velcroMat = new THREE
 function buildCables() {
   world.cables.forEach(c => { scene.remove(c.mesh); c.mesh.geometry.dispose(); c.balls.forEach(b => scene.remove(b)); }); world.cables = [];
   st.racks.filter(r => r.site === curSite).forEach(r => {
-    const add = (from, to, y, col, rad, op, type, tag) => { const path = trayPath(from, to, y);
+    const noTray = !HSx.trayLvl(st, r.zone), zb = rackPoint(r, [0, 0, -RACK_D / 2 - 0.14]).z;
+    // with no tray over the row, network cables drop down the back of the rack and snake across the floor
+    const floorPath = (from, to) => roundedPath([from.clone(), new THREE.Vector3(from.x, from.y + 0.07, from.z), new THREE.Vector3(from.x, from.y + 0.07, zb), new THREE.Vector3(from.x, 0.03, zb), new THREE.Vector3(to.x, 0.03, zb), new THREE.Vector3(to.x, 0.03, to.z + 0.3), new THREE.Vector3(to.x, to.y, to.z + 0.3), to.clone()].filter((p, i, a) => i === 0 || p.distanceTo(a[i - 1]) > 0.02), 0.1);
+    const add = (from, to, y, col, rad, op, type, tag) => { const path = noTray && (type === 'net' || type === 'mgmt') ? floorPath(from, to) : trayPath(from, to, y);
       const mesh = new THREE.Mesh(new THREE.TubeGeometry(path, Math.max(16, Math.round(path.getLength() * 3)), rad, 6, false), new THREE.MeshStandardMaterial({ color: col, roughness: 0.55, transparent: !!op, opacity: op || 1 })); scene.add(mesh);
       const balls = [];
       if (type === 'net') { const cols = [...new Set(r.bays.filter(d => d && HSx.targetsOf(d).length && !d.broken).map(d => d.assign === 'agent' ? '#ff3fb4' : HSx.APPS[HSx.cat(d.model).app].color))];
@@ -378,7 +383,8 @@ function syncScene() {
   const fs = curSite + st.fws.map(f => f.id + f.model + f.broken + f.site + (f.rack || '')).join(); if (fs !== world.fwSig) { world.fwSig = fs; buildFirewalls(); }
   const ds = curSite + JSON.stringify(st.sites[curSite].isp); if (ds !== world.ispSig) { world.ispSig = ds; drawDemarc(); }
   V4.syncYard();
-  const cs = curSite + JSON.stringify(st.bus) + (st.sites[curSite].gear.mgmtcore ? 'm' : '') + st.racks.filter(r => r.site === curSite).map(r => r.id + r.face + r.feeds.join() + JSON.stringify(r.taps || 0) + [0, 1].map(i => HSx.feedLive(st, r, i) ? 1 : 0).join('') + r.cool + HSx.allSw(r).map(s => JSON.stringify(s.up)).join() + (r.mgmt && r.mgmt.wired ? 'w' : '') + r.bays.map(d => d && HSx.targetsOf(d).length ? HSx.cat(d.model).app : '').join('')).join('|');
+  CAB.syncTrays();
+  const cs = curSite + JSON.stringify(st.trays || 0) + JSON.stringify(st.bus) + (st.sites[curSite].gear.mgmtcore ? 'm' : '') + st.racks.filter(r => r.site === curSite).map(r => r.id + r.face + r.feeds.join() + JSON.stringify(r.taps || 0) + [0, 1].map(i => HSx.feedLive(st, r, i) ? 1 : 0).join('') + r.cool + HSx.allSw(r).map(s => JSON.stringify(s.up)).join() + (r.mgmt && r.mgmt.wired ? 'w' : '') + r.bays.map(d => d && HSx.targetsOf(d).length ? HSx.cat(d.model).app : '').join('')).join('|');
   if (cs !== world.cableSig) { world.cableSig = cs; buildCables(); if (view) applyView(); }
 }
 
@@ -500,11 +506,11 @@ if (touch) {
 
 // ---------- looking + using (ports are picked from where the crosshair hits the faceplate) ----------
 const ray = new THREE.Raycaster(); ray.far = 5.5;
-let lookHit = null, lookPort = -1, lookSw = null, hlKey = '';
+let lookHit = null, lookPort = -1, lookSw = null, hlKey = '', lookPoint = null;
 function updateLook() {
   ray.setFromCamera({ x: 0, y: 0 }, camera);
   const h = ray.intersectObjects(hitList, false)[0];
-  lookHit = h ? h.object.userData.hit : null; lookPort = -1; lookSw = null;
+  lookHit = h ? h.object.userData.hit : null; lookPort = -1; lookSw = null; if (!cableMode) lookPoint = h ? h.point.clone() : null;
   if (lookHit && lookHit.kind === 'coreface' && h.uv) lookPort = portAt(coreRect, CORE_N, h.uv);
   if (lookHit && lookHit.kind === 'sw') { const r = HSx.rack(st, lookHit.rack); lookSw = r ? V4.portAtPoint(r, lookHit.sw, h.point) : null; V4.highlight(r, lookSw && lookSw.pos); } else V4.highlight(null);
   const key = lookHit && lookHit.kind === 'coreface' ? 'coreface' + lookHit.id + ':' + lookPort : '';
@@ -667,9 +673,13 @@ function swPortMap(r, k) {
 }
 const sbtn = 'style="min-height:30px;padding:0 8px;font-size:12px"';
 const torModels = () => ['tor1', 'tor2', 'tor3'];
+// true when the cable tray over the row (or the lack of one) is what limits this rack's uplink
+const trayHeld = r => { const cap = HSx.trayCap(st, r.zone); return isFinite(cap) && (r.link || 0) >= cap && HSx.allSw(r).some(s => s.up && s.up.filter(Boolean).length > (cap <= 10 ? 1 : 0) && (r.gbps || 0) > cap * 0.8); };
+function trayLine(zid) { const lvl = HSx.trayLvl(st, zid), T = HSx.TRAYS, nx = T[lvl + 1];
+  return `<p style="margin:8px 0 4px;font-size:13px"><b>Cables:</b> ${esc(T[lvl].name)} · ${isFinite(T[lvl].gbps) ? 'uplinks capped at ' + T[lvl].gbps + ' Gbps per rack' : 'no speed limit'}</p>${nx ? `<button data-tray="${zid}" ${st.money >= nx.price ? '' : 'disabled'}>${esc(nx.name)} ${money(nx.price)}</button>` : ''}`; }
 function rackHTML(rid) {
   const r = HSx.rack(st, rid); if (!r) return ''; const s = HSx.rackStatus(st, r); const cool = r.cool && HSx.infra(st, r.cool); const cc = cool && HSx.cat(cool.model), S = st.sites[r.site];
-  const models = ['web1', 'db1', 'gpu1', 'sto1', 'web2', 'gpu2'].filter(m => HSx.unlocked(st, m));
+  const models = ['web1', 'db1', 'gpu1', 'sto1', 'web2', 'db2', 'sto2', 'gpu2', 'web3'].filter(m => HSx.unlocked(st, m));
   const heat = HSx.rackHeat(st, r), wrong = HSx.rackWrong(r), empty = HSx.rackFreeU(r);
   const uSpan = (i, n) => 'U' + (i + 1) + (n > 1 ? ' to U' + (i + n) : '');
   const moveRow = (id, model, at) => { const n = HSx.uOf(model), opts = []; for (let j = 0; j + n <= HSx.RACK_U; j++) if (j !== at && HSx.fitsAt(r, j, n, id)) opts.push(j);
@@ -756,7 +766,7 @@ function rackHTML(rid) {
     + chip('cool', sel === 'cool', 'Cooling', cool ? `${heat.toFixed(1)} kW heat · ${r.temp.toFixed(1)}°C` : 'Not connected', !cool ? 2 : heat > cc.dens || !cool.pipe ? 1 : 0)
     + chip('air', sel === 'air', 'Airflow', wrong ? 'Faces the hot aisle' : airBad ? 'Blanking panels missing' : 'Good', airBad)
     + chip('look', sel === 'look', 'Look', r.nick ? esc(r.nick) : r.paint ? r.paint[0].toUpperCase() + r.paint.slice(1) + ' paint' : 'Paint and name', 0)
-    + chip('swA', netSel, 'Network', r.tor ? `Uplink ${(r.gbps || 0).toFixed(2)} of ${r.link || 0} Gbps` : 'No switch yet', !r.tor || !r.link ? 2 : 0);
+    + chip('swA', netSel, 'Network', r.tor ? `Uplink ${(r.gbps || 0).toFixed(2)} of ${r.link || 0} Gbps${trayHeld(r) ? ' · tray limit' : ''}` : 'No switch yet', !r.tor || !r.link ? 2 : trayHeld(r) ? 1 : 0);
   let pane;
   if (sel === 'power') pane = `<h3>Power · overhead busway and tap boxes</h3>${sideCard('A', 0)}${sideCard('B', 1)}<p class="sub">${st.failover === 'share' ? 'Failover: load sharing.' : 'Failover: backup on standby.'}</p>`;
   else if (sel === 'cool') pane = `<h3>Cooling</h3><p>${cool ? `<b>${cool.id}</b> ${esc(cc.cls)} · sheds up to ${cc.dens} kW per rack ${heat > cc.dens ? red('· this rack is too dense') : ''}${!cool.pipe ? ' ' + red('· that cooler has no pipes to the yard loop') : ''} <button data-unplug="cool:${cool.id}">Unplug</button>` : 'Not connected.'}</p>${!cool ? '<button class="pri" data-run="cool">Run cooling line</button>' : ''}<p class="sub" style="margin-top:10px">This rack makes ${heat.toFixed(2)} kW of heat and sits at ${r.temp.toFixed(1)}°C.</p>`;
@@ -864,6 +874,7 @@ function homeItems() {
     add(0, 'no', left < 0 ? 'Late' : 'Now', esc(t.label), `${esc(siteName(t.site))} · ${left < 0 ? 'overdue ' + Math.ceil(-left / 60) + ' min' : 'respond within ' + Math.ceil(left / 60) + ' min'}${t.claimedBy ? ' · ' + esc(t.claimedBy) + ' is on it' : ''}`,
       t.site !== curSite ? `<button class="pri" data-drive="${t.site}">Drive there</button>` : t.claimedBy === me.name ? '<button data-tab="pager">Open pager</button>' : `<button class="pri" data-claim="${t.id}:1">I'm on it</button>`); });
   st.customers.filter(cu => cu.poach).forEach(cu => add(0, 'no', 'Rival', `${esc(HSx.RIVAL)} is courting ${esc(cu.name)}`, `Fix their service or match the price within ${fmtSecs(Math.max(0, cu.poach.expires - st.t))}, or they leave.`, `<button class="pri" data-match="${cu.id}">Match the price</button>`));
+  HSx.ZONES.filter(z => st.zones[z.id] && !HSx.trayLvl(st, z.id) && st.racks.some(r => r.zone === z.id && HSx.allSw(r).some(s2 => s2.up && s2.up.some(Boolean)))).forEach(z => add(2, 'op', 'Cables', `${esc(HSx.zoneName(st, z.id))} has no cable tray`, 'Its network cables lie on the floor, so each rack is capped at 10 Gbps.', `<button class="pri" data-tray="${z.id}">Fit a tray ${money(HSx.TRAYS[1].price)}</button>`));
   if (st.drill) add(0, 'no', 'Drill', `Emergency drill at ${esc(siteName(st.drill.site))}: ${st.drill.items.filter(it => !it.done).length} left`, `${fmtSecs(st.drill.ends - st.t)} on the clock.`, '<button class="pri" data-tab="goals">Open the drill</button>');
   { const c = (st.crew || {})[me.name]; if (c && HSx.perkSlots(c) > c.perks.length) add(2, 'ok', 'Perk', 'You earned a perk pick', 'Choose a perk that helps the whole company.', '<button class="pri" data-tab="crew">Pick a perk</button>'); }
   (st.tasks || []).filter(taskMine).slice(0, 3).forEach(t => { const r = t.rack && HSx.rack(st, t.rack); add(1, 'op', 'Job', esc(t.text), `${r ? 'Rack ' + esc(r.label) + ' · ' : ''}${esc(t.by || 'A crewmate')} asked ${t.to ? 'you' : 'anyone'}.`, `<button class="pri" data-taskdone="${t.id}">Done</button>`); });
@@ -1025,7 +1036,7 @@ function shopTab() {
   const ready = HSx.licenseList().filter(k => HSx.licenseState(st, k) !== 'owned' && HSx.licenseCost(k).lvl <= st.level + 2).sort((a, b) => HSx.licenseCost(a).lvl - HSx.licenseCost(b).lvl);
   const unlocks = `<h3>Unlocks <span class="tag ok">${Math.floor(st.sp || 0).toLocaleString()} XP to spend</span></h3><p class="sub">New gear has to be unlocked before it shows up in the Shop. Reach its level, then pay the license in money and XP. Spending XP never lowers your level: you earn XP to spend from contracts, renewals, requests and blocked attacks.</p>
       <div class="grid">${ready.length ? ready.map(k => `<div class="card lockcard"><h3>🔒 ${esc(licName(k))}</h3><p>${licKind(k)} · level ${HSx.licenseCost(k).lvl}</p>${unlockBtn(k)}</div>`).join('') : '<p class="sub">Everything up to your level is unlocked.</p>'}</div>`;
-  const models = ['web1', 'db1', 'gpu1', 'sto1', 'web2', 'gpu2'].filter(m => HSx.unlocked(st, m));
+  const models = ['web1', 'db1', 'gpu1', 'sto1', 'web2', 'db2', 'sto2', 'gpu2', 'web3'].filter(m => HSx.unlocked(st, m));
   let iops = 0, tb = 0, w = cfg.tor ? HSx.cat(cfg.tor === true ? 'tor1' : cfg.tor).watts : 0; cfg.bays.forEach(b => { if (b) { const c = HSx.cat(b.m); iops += c.iops; tb += c.tb || 0; w += c.watts; } });
   const kits = st.kits.filter(k => k.site === curSite);
   const full = `${unlocks}<h3>Rack configurator</h3><div class="card" style="margin-bottom:14px"><p>Spec a whole rack, order it as one kit, and it's delivered to this site's loading dock. Kits arrive with blanking panels and every server pre-patched at the back (jacks split across both switches when you add a backup, plus purple management cables). Prebuilt servers have dual PSUs. Build-it-yourself parts save 25%, have one PSU, and take ${HSx.BUILD_SECS}s each to assemble.</p>
@@ -1038,12 +1049,12 @@ function shopTab() {
       <table><thead><tr><th>Server</th><th>Size</th><th>Prebuilt</th><th>Build it (-25%)</th></tr></thead><tbody>${models.map(m => { const n = cfgCount(m); return `<tr><td>${esc(HSx.cat(m).name)}</td><td>${HSx.uOf(m)}U</td>${[0, 1].map(k => `<td><button data-cfgn="${m}:${k}:-1" ${sbtn} ${n[k] ? '' : 'disabled'}>-</button> <b style="display:inline-block;min-width:22px;text-align:center">${n[k]}</b> <button data-cfgn="${m}:${k}:1" ${sbtn} ${cfgU() + HSx.uOf(m) <= HSx.RACK_U ? '' : 'disabled'}>+</button> <span style="color:var(--mut);font-size:12px">${money(k ? HSx.selfPrice(m) : HSx.cat(m).price)}</span></td>`).join('')}</tr>`; }).join('')}</tbody></table>
       <div class="row" style="margin-top:10px"><span class="tag">${iops.toLocaleString()} IOPS${tb ? ' · ' + tb + ' TB' : ''}</span><span class="tag">up to ${(w / 1000).toFixed(2)} kW power and heat</span><span class="tag">delivery $150 · 20 s</span><span style="flex:1"></span><b style="font-size:18px">${money(HSx.kitPrice(cfg))}</b><button class="pri" data-order>Order rack kit</button></div>
       ${kits.length ? `<p style="margin-top:8px">${kits.map(k => st.t >= k.readyAt ? '<span class="tag ok">Kit at the dock: press E on a free slot</span>' : `<span class="tag op">Kit arriving in ${k.readyAt - st.t}s</span>`).join(' ')}</p>` : ''}</div>
-      <h3>Power</h3><div class="grid">${['ups1', 'ups2'].map(upsItem).join('')}${['gen1', 'gen2', 'gen3'].map(m => item(m, 'infra', HSx.cat(m).prime ? '400 kW prime power, no fuel, cuts the grid bill' : `${HSx.cat(m).kw} kW backup, set on a pad in the yard, starts in ${HSx.cat(m).start}s`)).join('')}</div><p class="sub">Transformers, breakers, busways and the automatic transfer switch are on the tablet's Power tab.</p>
+      <h3>Power</h3><div class="grid">${['ups1', 'ups2', 'ups3'].map(upsItem).join('')}${['gen1', 'gen2', 'gen3'].map(m => item(m, 'infra', HSx.cat(m).prime ? '400 kW prime power, no fuel, cuts the grid bill' : `${HSx.cat(m).kw} kW backup, set on a pad in the yard, starts in ${HSx.cat(m).start}s`)).join('')}</div><p class="sub">Transformers, breakers, busways and the automatic transfer switch are on the tablet's Power tab.</p>
       <h3>Own power</h3><div class="grid">${item('solar1', 'infra', `Rooftop array, up to ${HSx.cat('solar1').kw} kW at noon on a clear day. Clouds and night cut it. Lowers the grid bill.`)}${item('batt1', 'infra', `${HSx.cat('batt1').kwh} kWh battery bank. Charges on cheap night power and runs the site through the 4 to 9 PM peak rate (${HSx.cat('batt1').kw} kW).`)}</div>
       <h3>Cooling</h3><div class="grid">${['air1', 'air2', 'row1', 'liq1', 'imm1'].map(m => item(m, 'infra', `${esc(HSx.cat(m).cls)} · ${HSx.cat(m).kw} kW total · up to ${HSx.cat(m).dens} kW per rack · ${Math.round(HSx.cat(m).pue * 100)}% cooling overhead`)).join('')}</div>
       <h3>Yard: heat rejection</h3><p class="sub">Indoor coolers move heat into the chilled-water loop. These outdoor units get rid of it, and their total size caps your indoor cooling.</p><div class="grid">${['cond1', 'ch1', 'ct1'].map(m => item(m, 'infra', `Sheds ${HSx.cat(m).kw} kW of heat · sits on a pad in the yard`)).join('')}</div>
       <h3>Optics stock ${pro() ? '' : '<span class="tag">Simple networking buys these for you</span>'}</h3><div class="grid">${Object.entries(HSx.OPTICS).map(([k, o]) => `<div class="card"><h3>${o.name}</h3><p>In stock: ${st.optics[k]}</p><button data-optic="${k}" ${pro() ? '' : 'disabled'}>Buy 2 for ${money(o.price * 2)}</button></div>`).join('')}</div>
-      <h3>Floor space at ${siteName(curSite)}</h3><p class="sub">Unlock a row, then extend it ${HSx.FLOOR_STEP} rack slots at a time. Racks you already have stay where they are. You can also press ${K('E')} on the taped-off floor at the end of a row.</p><div class="grid">${HSx.ZONES.filter(z => z.site === curSite).map(z => { const have = HSx.zoneSlots(st, z.id), left = HSx.floorLeft(st, z.id), p = HSx.floorPrice(st, z.id); return `<div class="card"><h3>${z.name}</h3><p>${st.zones[z.id] ? `${have} of ${z.max} rack slots · ${st.racks.filter(r => r.zone === z.id).length} racks placed` : `${z.slots} rack slots to start (grows to ${z.max}) · level ${z.lvl}`}</p><div class="bar"><i style="width:${(st.zones[z.id] ? have : 0) / z.max * 100}%"></i></div>${!st.zones[z.id] ? `<button class="pri" data-zone="${z.id}" ${st.level >= z.lvl && st.money >= z.price ? '' : 'disabled'}>Unlock ${money(z.price)}</button>` : left >= HSx.FLOOR_STEP ? `<button class="pri" data-floor="${z.id}" ${st.money >= p ? '' : 'disabled'}>+${HSx.FLOOR_STEP} slots ${money(p)}</button>` : '<span class="tag ok">Full row</span>'}</div>`; }).join('')}</div>
+      <h3>Floor space at ${siteName(curSite)}</h3><p class="sub">Unlock a row, then extend it ${HSx.FLOOR_STEP} rack slots at a time. Racks you already have stay where they are. You can also press ${K('E')} on the taped-off floor at the end of a row.</p><div class="grid">${HSx.ZONES.filter(z => z.site === curSite).map(z => { const have = HSx.zoneSlots(st, z.id), left = HSx.floorLeft(st, z.id), p = HSx.floorPrice(st, z.id); return `<div class="card"><h3>${esc(HSx.zoneName(st, z.id))}</h3><p>${st.zones[z.id] ? `${have} of ${z.max} rack slots · ${st.racks.filter(r => r.zone === z.id).length} racks placed` : `${z.slots} rack slots to start (grows to ${z.max}) · level ${z.lvl}`}</p><div class="bar"><i style="width:${(st.zones[z.id] ? have : 0) / z.max * 100}%"></i></div>${!st.zones[z.id] ? `<button class="pri" data-zone="${z.id}" ${st.level >= z.lvl && st.money >= z.price ? '' : 'disabled'}>Unlock ${money(z.price)}</button>` : left >= HSx.FLOOR_STEP ? `<button class="pri" data-floor="${z.id}" ${st.money >= p ? '' : 'disabled'}>+${HSx.FLOOR_STEP} slots ${money(p)}</button>` : '<span class="tag ok">Full row</span>'}${st.zones[z.id] ? trayLine(z.id) : ''}</div>`; }).join('')}</div>
       <h3>Staff</h3><div class="grid"><div class="card"><h3>Technicians</h3><p>Repair broken gear by themselves. Each has a skill, a home site and a level · $${HSx.TECH_SALARY}/s salary · hired: ${st.staff.techs}</p><button data-tab="staff">Open Technicians</button></div></div>`;
   // one category at a time, so nothing on the Store needs scrolling through
   const marks = ['<h3>Unlocks', '<h3>Rack configurator', '<h3>Power</h3>', '<h3>Own power', '<h3>Cooling', '<h3>Yard', '<h3>Optics', '<h3>Floor space', '<h3>Staff'];
@@ -1286,6 +1297,7 @@ function bindPanel() {
   on('[data-site]', b => { const id = b.dataset.site; const si = HSx.SITES.find(x => x.id === id); approve(si.price, si.name, act(() => HSx.openSite(st, id) || toast('Finish the goals first', 'warn'))); });
   on('[data-fiber]', b => act(() => HSx.buyFiber(st, b.dataset.fiber) || toast('Not enough money', 'bad'))());
   on('[data-drive]', b => { closePanel(); drive(b.dataset.drive); });
+  on('[data-tray]', b => act(() => { HSx.buyTray(st, b.dataset.tray) ? SFX.play('buy') : toast('Not enough money', 'bad'); })());
   on('[data-match]', b => act(() => { HSx.matchPoach(st, b.dataset.match) && SFX.play('cash'); })());
   on('[data-winback]', b => { const e = HSx.rivalOf(st).custs.find(c => c.id === b.dataset.winback), site = $('wbSite') ? $('wbSite').value : curSite; if (e) approve(HSx.winBackCost(e), 'Win back ' + e.name, act(() => { HSx.winBack(st, e.id, site) ? SFX.play('level') : toast('They are not ready to come back yet', 'warn'); })); });
   on('[data-buyout]', () => approve(HSx.buyoutPrice(st), 'Buy ' + HSx.RIVAL, act(() => { HSx.buyRival(st) ? SFX.play('level') : toast('Finish the goals first', 'warn'); })));
@@ -2027,7 +2039,7 @@ function step(dt, t) {
       const mv = fwd.multiplyScalar(mz).add(right.multiplyScalar(mx)); if (mv.lengthSq() > 1) mv.normalize();
       P.pos.addScaledVector(mv, run * dt); const c = { x: P.pos.x, z: P.pos.z }; collide(c); P.pos.x = c.x; P.pos.z = c.z;
     }
-    poseTick(dt); sendPos(dt); crewTick(dt); soundTick(dt);
+    poseTick(dt); sendPos(dt); crewTick(dt); soundTick(dt); CAB.handTick(dt, playing ? cableMode : null, camera, lookPoint, cableMode && cableMode.ctype ? cableCol(cableMode.ctype) : null);
     slow += dt; if (slow > 0.25) { slow = 0; syncScene(); V4.tickLod(); OFFICE.tick(); hud(); if (view === 1 && Math.random() < 0.2) applyView(); panelTick += 0.25; if (uiOpen && panelKind !== 'end' && panelTick >= 1 && !panelBusy()) { panelTick = 0; refreshPanel(); } }
     wallT += dt; if (wallT > 1) { wallT = 0; drawWall(); drawVoice(); proximity(); }
     if (view === 2) world.cables.forEach(c => c.balls.forEach(b => { b.userData.u = (b.userData.u + dt * 0.18 * (reduce.matches ? 0.3 : 1)) % 1; b.position.copy(c.path.getPointAt(b.userData.u)); }));
@@ -2084,7 +2096,7 @@ function hud() {
   const nT = (st.tickets || []).filter(t => !t.closed).length; $('bPager').textContent = nT ? `PAGER ${nT}` : 'PAGER'; $('bPager').className = 'pill' + (nT ? ' off' : '');
 }
 // lobby backdrop: a busy, well-run warehouse
-st = HSx.create({}); st.freeUnlock = true; st.money = 1e7; st.level = 6; st.sites.warehouse.open = true; st.sites.warehouse.isp = [{ prov: 'summit', gbps: 10, up: true, left: 0 }]; st.sites.warehouse.gear.agg1 = true; st.zones.WA = st.zones.WB = true; st.contain.WA = true; curSite = 'warehouse';
+st = HSx.create({}); st.trays = Object.fromEntries(HSx.ZONES.map(z => [z.id, 2])); st.freeUnlock = true; st.money = 1e7; st.level = 6; st.sites.warehouse.open = true; st.sites.warehouse.isp = [{ prov: 'summit', gbps: 10, up: true, left: 0 }]; st.sites.warehouse.gear.agg1 = true; st.zones.WA = st.zones.WB = true; st.contain.WA = true; curSite = 'warehouse';
 { const u = HSx.buyInfra(st, 'ups2', 0, 'warehouse'), u2 = HSx.buyInfra(st, 'ups2', 1, 'warehouse'), g = HSx.buyInfra(st, 'gen2', 2, 'warehouse'), a = HSx.buyInfra(st, 'air2', 0, 'warehouse'), a2 = HSx.buyInfra(st, 'air2', 1, 'warehouse');
   HSx.buyFirewall(st, 'fw2', 'warehouse'); HSx.buyFirewall(st, 'fw2', 'warehouse');
   HSx.signCustomer(st, 'c1', 'warehouse');
@@ -2101,7 +2113,7 @@ function fillAll() { st.freeUnlock = true; st.money = 1e7; st.level = 12; st.rep
   HSx.tick(st); applySiteLook(); syncScene(); drawWall(); }
 function aimAt(pt, normal, dist) { const eye = pt.clone().add(normal.clone().multiplyScalar(dist || 0.6)); P.pos.copy(eye); const d = pt.clone().sub(eye); P.yaw = Math.atan2(-d.x, -d.z); P.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z)); }
 const aimCore = (id, port) => aimAt(corePortPoint(id, port), new THREE.Vector3(0, 0, 1), 0.7);
-window.__hs = { net: NET, HSx, SFX, openDesk, OFFICE, drawRival, onSnap, world, aimCore, V4, openServer, fillAll, renderer, scene, camera, get st() { return st; }, openTablet, openRack, openInfra, P, use, step, setLook: (y, p) => { P.yaw = y; P.pitch = p; }, get look() { return { hit: lookHit, port: lookPort }; }, get mode() { return cableMode; } };
+window.__hs = { net: NET, HSx, SFX, openDesk, OFFICE, drawRival, CAB, syncScene, setCable: m => { cableMode = m; }, onSnap, world, aimCore, V4, openServer, fillAll, renderer, scene, camera, get st() { return st; }, openTablet, openRack, openInfra, P, use, step, setLook: (y, p) => { P.yaw = y; P.pitch = p; }, get look() { return { hit: lookHit, port: lookPort }; }, get mode() { return cableMode; } };
 void drawCareers(); drawRunning();
 requestAnimationFrame(frame);
 }

@@ -660,6 +660,33 @@ describe('new customer types, the edge site and decorating', () => {
   });
 });
 
+describe('more gear and cable trays', () => {
+  it('sells the new servers and the big UPS', () => {
+    ['db2', 'sto2', 'web3', 'ups3'].forEach(m => expect(HS.CATALOG[m].price).toBeGreaterThan(0));
+    expect(HS.CATALOG.web3.iops).toBeGreaterThan(HS.CATALOG.web2.iops);
+    expect(HS.CATALOG.sto2.tb).toBeGreaterThan(HS.CATALOG.sto1.tb);
+    expect(HS.uOf('db2')).toBe(2);
+  });
+
+  it('caps a rack uplink by the cable tray over its row', () => {
+    const { st, r } = wiredGarage(); run(st, 3);
+    expect(HS.trayLvl(st, 'GA')).toBe(1);
+    const full = r.link; expect(full).toBeGreaterThan(0);
+    expect(HS.trayCap(st, 'GA')).toBe(100);
+    st.trays.GA = 0; HS.TRAYS[0].gbps = full / 2; run(st, 2);
+    expect(r.link).toBe(full / 2);                               // cables on the floor run slow
+    HS.TRAYS[0].gbps = 10;
+    const m0 = st.money; expect(HS.buyTray(st, 'GA')).toBe(true);
+    expect(st.money).toBe(m0 - HS.TRAYS[1].price); run(st, 2);
+    expect(r.link).toBe(full);
+    expect(HS.buyTray(st, 'GA')).toBe(true); expect(HS.trayLvl(st, 'GA')).toBe(2);
+    expect(HS.buyTray(st, 'GA')).toBe(false);                    // nothing above the fiber duct
+    expect(HS.buyTray(st, 'WA')).toBe(false);                    // row not unlocked
+    const old = JSON.parse(JSON.stringify(st)); delete old.trays; HS.tick(old);
+    expect(old.trays.GA).toBe(2);                                // older saves keep full trays
+  });
+});
+
 describe('the rival company', () => {
   it('grows over time, keeps a value history and signs the bids you lose', () => {
     const { st } = wiredGarage(); const rv = HS.rivalOf(st), v0 = rv.value;

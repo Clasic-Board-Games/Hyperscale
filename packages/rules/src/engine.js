@@ -33,12 +33,16 @@ const root = {};
     gpu1:   { kind: 'server', app: 'G', name: 'Tensor Node 4U', u: 4, price: 6500, lvl: 3, iops: 8000, watts: 900, life: 1100, nic: 1 },
     sto1:   { kind: 'server', app: 'S', name: 'Disk Shelf 4U', u: 4, price: 5200, lvl: 4, tb: 64, iops: 0, watts: 300, life: 1800, nic: 1 },
     web2:   { kind: 'server', app: 'W', name: 'Edge Web Gen2 1U', u: 1, price: 3900, lvl: 6, iops: 11000, watts: 380, life: 1700, nic: 1 },
+    db2:    { kind: 'server', app: 'D', name: 'Vault DB Gen2 2U', u: 2, price: 5800, lvl: 6, iops: 9000, watts: 450, life: 1700, nic: 1 },
+    sto2:   { kind: 'server', app: 'S', name: 'Disk Shelf Gen2 4U', u: 4, price: 11000, lvl: 7, tb: 160, iops: 0, watts: 380, life: 2000, nic: 1 },
+    web3:   { kind: 'server', app: 'W', name: 'Edge Web Gen3 1U', u: 1, price: 8200, lvl: 9, iops: 22000, watts: 460, life: 1900, nic: 2 },
     gpu2:   { kind: 'server', app: 'G', name: 'Tensor Node Gen2 4U', u: 4, price: 14000, lvl: 8, iops: 19000, watts: 1500, life: 1300, nic: 2 },
     // power: UPS units feed racks (A/B PDUs); generators back up the grid; the reactor is prime power
     solar1: { kind: 'solar', name: 'Rooftop solar array 60 kW', price: 30000, lvl: 4, kw: 60, life: 99999 },
     batt1:  { kind: 'battery', name: 'Battery bank 200 kWh / 50 kW', price: 40000, lvl: 6, kw: 50, kwh: 200, life: 5000 },
     ups1:   { kind: 'ups', name: 'UPS 20 kW, 5 min battery', price: 2000, lvl: 1, kw: 20, batt: 300, life: 2400 },
     ups2:   { kind: 'ups', name: 'UPS 80 kW, 8 min battery', price: 9000, lvl: 5, kw: 80, batt: 480, life: 3000 },
+    ups3:   { kind: 'ups', name: 'UPS 250 kW, 10 min battery', price: 26000, lvl: 8, kw: 250, batt: 600, life: 3400 },
     gen1:   { kind: 'gen', name: 'Diesel generator 30 kW', price: 2500, lvl: 1, kw: 30, fuelUse: 0.004, start: 12, life: 1600 },
     gen2:   { kind: 'gen', name: 'Gas turbine 120 kW', price: 11000, lvl: 5, kw: 120, fuelUse: 0.003, start: 20, life: 2200 },
     gen3:   { kind: 'gen', name: 'Micro reactor 400 kW', price: 60000, lvl: 10, kw: 400, fuelUse: 0, start: 0, prime: true, life: 6000 },
@@ -184,7 +188,7 @@ const root = {};
     opts = opts || {};
     return {
       v: 3, failover: 'standby', spares: {}, orders: [], shelves: 1, jobs: [], bus: {}, labels: {}, t: 0, money: opts.money ?? 25000, xp: 0, level: 1, rep: 0, nextId: 1, pro: false,
-      zones: { GA: true }, extra: {}, licensed: {}, sp: 0, xpSeen: 0, contain: {}, sites: { garage: siteState(true, 'garage'), warehouse: siteState(false, 'warehouse'), hall: siteState(false, 'hall'), edge: siteState(false, 'edge') }, upHist: [],
+      zones: { GA: true }, trays: { GA: 1 }, extra: {}, licensed: {}, sp: 0, xpSeen: 0, contain: {}, sites: { garage: siteState(true, 'garage'), warehouse: siteState(false, 'warehouse'), hall: siteState(false, 'hall'), edge: siteState(false, 'edge') }, upHist: [],
       racks: [], infra: [], customers: [], leads: CUSTOMERS.map(c => c.id), fws: [], optics: { s10: 0, q100: 0, q400: 0 },
       cables: [], kits: [], rules: [], attacks: [], projects: [], recurring: 0,
       staff: { techs: 0 }, log: [], ledger: { contracts: 0, spot: 0, agent: 0, spent: 0, salary: 0, power: 0, isp: 0, credits: 0 },
@@ -724,6 +728,7 @@ const root = {};
   function tick(st) {
     if (st.v !== 3) migrate(st);
     if (!st.sites.edge) addSites(st);
+    if (!st.trays) { st.trays = {}; ZONES.forEach(z => { if (st.zones[z.id]) st.trays[z.id] = 2; }); }   // older saves keep full trays over the rows they already run
     st.t++; st.events = st.events || [];
     st.stats = st.stats || {}; if (!st.rs) st.rs = 7;
     const R = () => (st.rs = (Math.imul(st.rs, 1664525) + 1013904223) >>> 0) / 4294967296, fm = st.failMul || 1, SE = season(st), TR = traffic(st);
@@ -827,7 +832,7 @@ const root = {};
         const upOf = k => { const T = sw(r, k); return T && !T.broken ? T.up.reduce((a, u) => a + (u && coreOk(st, u.core) ? Math.min(CABLES[u.ctype].gbps, cat(T.model).gbps * 4) : 0), 0) : 0; };
         const la = upOf('A'), lb = upOf('B'); const aUp = la > 0;
         if (r.aWas && !aUp && lb > 0 && st.failover !== 'share') { r.fo = FAILOVER_SECS; say(st, `Rack ${r.label}: primary switch lost. The backup takes over in ${FAILOVER_SECS} s.`, 'warn'); } else if (r.fo > 0) r.fo--; r.aWas = aUp;
-        const link = st.failover === 'share' ? la + lb : la > 0 ? la : lb;
+        const link = Math.min(trayCap(st, r.zone), st.failover === 'share' ? la + lb : la > 0 ? la : lb);
         r.gbps = t; r.link = link; r.netF = t > link && link > 0 ? link / t : 1; siteT += Math.min(t, link); pubT += pub * r.netF; });
       siteT += ddosGbps(st, si.id);
       const cap = siteCap(st, si.id); S.traffic = siteT; S.cap = cap; S.netF = siteT > cap ? (cap > 0 ? cap / siteT : 0) : 1;
@@ -1465,6 +1470,13 @@ const root = {};
   function perkOn(st, pid) { const C = st.crew; if (!C) return false; for (const k in C) if (C[k].perks.includes(pid)) return true; return false; }
 
 
+  // ---- overhead cable trays: uplinks need somewhere to run. No tray = cables on the floor and a slow link ----
+  const TRAYS = [{ name: 'No tray: cables lie on the floor', gbps: 10, price: 0 }, { name: 'Ladder cable tray', gbps: 100, price: 600 }, { name: 'Ladder tray with fiber duct', gbps: Infinity, price: 1400 }];
+  const trayLvl = (st, zid) => (st.trays || {})[zid] || 0;
+  const trayCap = (st, zid) => (st.trays ? TRAYS[trayLvl(st, zid)].gbps : Infinity);
+  function buyTray(st, zid) { const lvl = trayLvl(st, zid), nx = TRAYS[lvl + 1]; if (!nx || !st.zones[zid] || st.money < nx.price) return false;
+    st.trays = st.trays || {}; st.money -= nx.price; st.ledger.spent += nx.price; st.trays[zid] = lvl + 1; say(st, `${zoneName(st, zid)}: ${nx.name.toLowerCase()} fitted`, 'good'); return true; }
+
   // ---- the rival: NimbusCore grows, undercuts bids, courts unhappy customers, and can be bought out in the end ----
   const POACH_AFTER = 150, POACH_SECS = 150, POACH_CUT = 0.1, POACH_REST = DAY / 2, WAR_CUT = 0.88, BUYOUT_LVL = 10;
   const RIVAL_STAGES = [0, 60000, 150000, 400000, 1000000];
@@ -1603,7 +1615,7 @@ const root = {};
     TECH_SKILLS, TECH_RETRAIN, TECH_MAX, TECH_MAX_LVL, TECH_SALARY, team, assignTech, trainTech, fireTech, techSecs, tickGrowth, answerGrowth, GROW_AFTER, GROW_GRACE, moveToRack, saveTemplate, dropTemplate, templateCost, applyTemplate, addTask, doneTask, dropTask,
     GOAL_DEFS, goalNow, goalText, goalPay, tickGoals, WEEK, DRILL_SECS, drillReady, startDrill, tickDrill, PERKS, PERK_XP, crewOf, crewXp, perkSlots, pickPerk, perkOn,
     KINDS, EV_NAME, nextEvent, tickKinds, sitePremium, addSites, PAINTS, paintRack, nameRack, nameZone, zoneName, renameCompany,
-    rivalOf, rivalTake, rivalIncome, rivalStage, rivalWar, tickRival, matchPoach, winBack, winBackCost, winBackRep, buyoutPrice, buyoutGoals, buyRival, POACH_SECS, POACH_REST, BUYOUT_LVL };
+    TRAYS, trayLvl, trayCap, buyTray, rivalOf, rivalTake, rivalIncome, rivalStage, rivalWar, tickRival, matchPoach, winBack, winBackCost, winBackRep, buyoutPrice, buyoutGoals, buyRival, POACH_SECS, POACH_REST, BUYOUT_LVL };
 }
 export const HS = root.HS;
 export default HS;

@@ -80,7 +80,7 @@ export function switchgear(o = {}) {
     } else { // breaker window with handle, rating plate, status lights
       rbox(0.3, 0.36, 0.03, 0.008, M.plastic, x - 0.04, 1.4, d / 2 + 0.02, g); const off = amp === 'OFF'; box(0.07, 0.14, 0.05, off ? M.grey : paint('#16191d'), x - 0.04, off ? 1.34 : 1.46, d / 2 + 0.05, g);
       tag(g, amp, 0.2, 0.06, x - 0.04, 1.14, d / 2 + 0.013, { bg: '#f1f3f5', color: '#15181c', size: 0.62 }); L.push([x - 0.12, 1.72, d / 2 + 0.014, 0.03, 0.03, 0.008, off ? LED.off : LED.green]); L.push([x - 0.04, 1.72, d / 2 + 0.014, 0.03, 0.03, 0.008, LED.off]);
-      const m = at(label(off ? '0 A' : Math.round(parseInt(amp) * (0.35 + i * 0.07)) + ' A', 0.16, 0.06, { bg: '#04121a', color: '#5fe9ff', px: 128, size: 0.6 }), x + 0.08, 1.72, d / 2 + 0.014, g); m.material.emissive = new THREE.Color('#2a6c7a'); m.material.emissiveMap = m.material.map; }
+      const m = at(label(off ? 'OPEN' : 'CLOSED', 0.16, 0.06, { bg: '#04121a', color: '#5fe9ff', px: 128, size: 0.6 }), x + 0.08, 1.72, d / 2 + 0.014, g); m.material.emissive = new THREE.Color('#2a6c7a'); m.material.emissiveMap = m.material.map; }
     box(cw - 0.2, 0.3, 0.004, M.hole, x, 0.4, d / 2 + 0.012, g); louvres(cw - 0.2, 0.3, 7, swGrey, x, 0.4, d / 2 + 0.02, g, 0.6, 0.02); });
   leds(L, g); at(hazard(0.14), -(n * cw) / 2 + 0.12, 0.75, d / 2 + 0.013, g); tag(g, 'SWITCHGEAR ' + side, 0.5, 0.09, 0, 0.1 + h + 0.07, d / 2 - 0.02, { bg: side === 'A' ? '#c62828' : '#1e63d0', color: '#fff', border: '#fff' });
   return g;

@@ -523,3 +523,83 @@ describe('core reboot and small jobs', () => {
     expect(st.smalls.length).toBeLessThanOrEqual(3);
   });
 });
+
+describe('game improvements: staff, growth, moving, templates, tasks', () => {
+  it('gives each technician a skill, a site and levels, and the right skill repairs faster', () => {
+    const { st, r } = wiredGarage();
+    st.money = 1e6;
+    const hw = HS.hireTech(st, 'hw', 'garage'), net = HS.hireTech(st, 'net', 'garage');
+    expect(st.staff.techs).toBe(2);
+    expect(HS.techSecs(hw, 'hw')).toBeLessThan(HS.techSecs(hw, 'net'));
+    expect(HS.techSecs({ skill: 'hw', lvl: 3, site: 'garage' }, 'hw')).toBeLessThan(HS.techSecs(hw, 'hw'));
+    r.mgmt = r.mgmt || HS.installSwitch(st, r.id, 'mgmt1'); HS.patchAll(st, r.id); HS.mgmtUplink(st, r.id);
+    r.tor.broken = true; HS.tick(st);
+    expect(st.techJobs.find(j => j.id === r.tor.id).tech).toBe(net.id);      // the network technician takes the switch
+    run(st, 25);
+    expect(r.tor.broken).toBe(false);
+    expect(net.xp + (net.lvl - 1) * 4).toBeGreaterThan(0);
+    expect(HS.assignTech(st, hw.id, 'hall')).toBe(false);                     // that site is not open
+    expect(HS.trainTech(st, hw.id, 'pwr')).toBe(true);
+    expect(HS.fireTech(st, net.id)).toBe(true);
+    expect(st.staff.techs).toBe(1);
+    const old = HS.create({}); old.staff.techs = 3; expect(HS.team(old)).toHaveLength(3);   // old saves get named technicians
+  });
+
+  it('lets a happy customer grow and a small job become a full contract', () => {
+    const { st } = wiredGarage();
+    run(st, 25);
+    const cu = HS.signSmall(st, st.smalls[0].id, 'garage');
+    st.racks[0].bays.forEach(d => d && HS.assign(st, d.id, { cust: cu.id, app: 0 }));
+    run(st, HS.GROW_AFTER + 30);
+    expect(cu.apps[0].ok).toBe(true);
+    expect(cu.grow && cu.grow.kind).toBe('contract');
+    const need = cu.apps[0].need, pay = cu.pay;
+    expect(HS.answerGrowth(st, cu.id, true)).toBe(true);
+    expect(cu.small).toBe(false);
+    expect(cu.apps[0].need).toBeGreaterThan(need);
+    expect(cu.pay).toBeGreaterThan(pay);
+    expect(cu.sla.target).toBe(99.9);
+    cu.happyFor = HS.GROW_AFTER; HS.tickGrowth(st);
+    expect(cu.grow.kind).toBe('grow');
+    expect(HS.answerGrowth(st, cu.id, false)).toBe(true);
+    expect(cu.grow).toBeUndefined();
+  });
+
+  it('moves a server to another rack and re-cables it', () => {
+    const { st, r } = wiredGarage();
+    st.money = 1e6;
+    const r2 = HS.buyRack(st, 'GA', 1); HS.installSwitch(st, r2.id, 'tor1');
+    const d = r.bays[0];
+    expect(HS.moveToRack(st, d.id, r2.id)).toBe(true);
+    expect(r.bays[0]).toBe(null);
+    expect(r2.bays[0]).toBe(d);
+    expect(d.links.some(Boolean)).toBe(true);
+    expect(r.tor.ports.includes(d.id)).toBe(false);
+  });
+
+  it('saves a rack as a template and stamps it onto an empty rack, ordering the upgrade parts', () => {
+    const { st, r } = wiredGarage();
+    st.money = 1e6; st.level = 6; st.freeUnlock = true;
+    r.bays[0].parts.ram = 1;
+    const t = HS.saveTemplate(st, r.id, 'Web rack');
+    expect(t.items).toHaveLength(4);
+    const r2 = HS.buyRack(st, 'GA', 1);
+    expect(HS.templateCost(st, t.id, r2.id)).toBeGreaterThan(0);
+    const res = HS.applyTemplate(st, t.id, r2.id);
+    expect(res.added).toBe(4);
+    expect(r2.tor.model).toBe(r.tor.model);
+    expect(r2.bays[0].links.some(Boolean)).toBe(true);        // cabled to the new switch
+    run(st, HS.PART_DELIVERY + 1);
+    expect(r2.bays[0].parts.ram).toBe(1);                     // the upgrade part arrived and fitted itself
+    expect(HS.dropTemplate(st, t.id)).toBe(true);
+  });
+
+  it('keeps a crew task list', () => {
+    const { st, r } = wiredGarage();
+    const t = HS.addTask(st, 'Cable this rack', 'Ava', 'Cade', r.id);
+    expect(t.site).toBe('garage');
+    expect(HS.doneTask(st, t.id, 'Ava')).toBe(true);
+    expect(HS.doneTask(st, t.id, 'Ava')).toBe(false);
+    expect(HS.addTask(st, '  ', 'Ava', 'Cade')).toBe(null);
+  });
+});

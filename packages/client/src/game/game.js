@@ -850,8 +850,8 @@ function coreHTML(cid) { const c = st.cores.find(c => c.id === cid); const ups =
 
 let tabletTab = 'home', shopCat = 'unlocks';
 // The tablet is six sections down the left; each holds up to three short pages (the old tabs).
-const TB_SECTIONS = [['home', 'Home', ['home']], ['customers', 'Customers', ['customers', 'small', 'rfp']], ['ops', 'Operations', ['pager', 'tasks', 'goals', 'remote', 'agent']], ['site', 'Site', ['network', 'power', 'cooling', 'sites']], ['store', 'Store', ['shop', 'market', 'parts']], ['company', 'Company', ['ledger', 'staff', 'crew']]];
-const TB_PAGES = { home: 'Do next', customers: 'Signed', small: 'Small jobs', rfp: 'Bid board', pager: 'Pager', tasks: 'Crew jobs', goals: 'Goals and drills', staff: 'Technicians', remote: 'Remote tools', agent: 'Agent Ops', network: 'Network', power: 'Power', cooling: 'Cooling and gear', sites: 'Sites and travel', shop: 'Buy new', market: 'Used gear', parts: 'Spare parts', ledger: 'Ledger', crew: 'Crew and trophies' };
+const TB_SECTIONS = [['home', 'Home', ['home']], ['customers', 'Customers', ['customers', 'small', 'rfp']], ['ops', 'Operations', ['pager', 'tasks', 'goals', 'remote', 'agent']], ['site', 'Site', ['network', 'power', 'cooling', 'sites']], ['store', 'Store', ['shop', 'market', 'parts']], ['company', 'Company', ['ledger', 'staff', 'rival', 'crew']]];
+const TB_PAGES = { home: 'Do next', customers: 'Signed', small: 'Small jobs', rfp: 'Bid board', pager: 'Pager', tasks: 'Crew jobs', goals: 'Goals and drills', staff: 'Technicians', remote: 'Remote tools', agent: 'Agent Ops', network: 'Network', power: 'Power', cooling: 'Cooling and gear', sites: 'Sites and travel', shop: 'Buy new', market: 'Used gear', parts: 'Spare parts', ledger: 'Ledger', rival: 'Rival', crew: 'Crew and trophies' };
 const tbLast = {};
 const growAmt = (cu, g) => (cu.apps[g.app].type === 'S' ? g.add + ' TB' : g.add.toLocaleString() + ' IOPS');
 function growCard(cu) { const g = cu.grow, a = cu.apps[g.app], left = Math.max(0, g.expires - st.t);
@@ -863,6 +863,7 @@ function homeItems() {
   (st.tickets || []).filter(t => !t.closed).sort((a, b) => a.due - b.due).slice(0, 4).forEach(t => { const left = t.due - st.t;
     add(0, 'no', left < 0 ? 'Late' : 'Now', esc(t.label), `${esc(siteName(t.site))} · ${left < 0 ? 'overdue ' + Math.ceil(-left / 60) + ' min' : 'respond within ' + Math.ceil(left / 60) + ' min'}${t.claimedBy ? ' · ' + esc(t.claimedBy) + ' is on it' : ''}`,
       t.site !== curSite ? `<button class="pri" data-drive="${t.site}">Drive there</button>` : t.claimedBy === me.name ? '<button data-tab="pager">Open pager</button>' : `<button class="pri" data-claim="${t.id}:1">I'm on it</button>`); });
+  st.customers.filter(cu => cu.poach).forEach(cu => add(0, 'no', 'Rival', `${esc(HSx.RIVAL)} is courting ${esc(cu.name)}`, `Fix their service or match the price within ${fmtSecs(Math.max(0, cu.poach.expires - st.t))}, or they leave.`, `<button class="pri" data-match="${cu.id}">Match the price</button>`));
   if (st.drill) add(0, 'no', 'Drill', `Emergency drill at ${esc(siteName(st.drill.site))}: ${st.drill.items.filter(it => !it.done).length} left`, `${fmtSecs(st.drill.ends - st.t)} on the clock.`, '<button class="pri" data-tab="goals">Open the drill</button>');
   { const c = (st.crew || {})[me.name]; if (c && HSx.perkSlots(c) > c.perks.length) add(2, 'ok', 'Perk', 'You earned a perk pick', 'Choose a perk that helps the whole company.', '<button class="pri" data-tab="crew">Pick a perk</button>'); }
   (st.tasks || []).filter(taskMine).slice(0, 3).forEach(t => { const r = t.rack && HSx.rack(st, t.rack); add(1, 'op', 'Job', esc(t.text), `${r ? 'Rack ' + esc(r.label) + ' · ' : ''}${esc(t.by || 'A crewmate')} asked ${t.to ? 'you' : 'anyone'}.`, `<button class="pri" data-taskdone="${t.id}">Done</button>`); });
@@ -903,7 +904,7 @@ function tabletHTML(tab) {
   else if (tab === 'small') body = `<p class="sub">Tiny walk-in contracts at a fixed price. Tap Sign and they are yours. One small server is enough for most of them.</p><div class="grid">${smallCards() || '<p class="sub">None right now. A new one walks in every minute or two.</p>'}</div>`;
   else if (tab === 'customers') {
     const signed = st.customers.map(cu => { const p = slaPct(cu), left = Math.max(0, HSx.SLA_TERM - cu.sla.totT), grace = st.t < cu.sla.start;
-      return `<div class="card"><h3>${esc(cu.name)} <span class="tag">${siteName(cu.site)}</span>${kindTag(cu.kind)}</h3>${kindLine(cu)}<p>${money((cu.rate || 0) * 60)}/min${cu.reqs.some(r => r.open) ? ' · <span style="color:#ffb020">' + cu.reqs.filter(r => r.open).length * 25 + '% penalty</span>' : ''}</p>
+      return `<div class="card"><h3>${esc(cu.name)} <span class="tag">${siteName(cu.site)}</span>${kindTag(cu.kind)}</h3>${kindLine(cu)}${cu.poach ? poachCard(cu) : ''}<p>${money((cu.rate || 0) * 60)}/min${cu.reqs.some(r => r.open) ? ' · <span style="color:#ffb020">' + cu.reqs.filter(r => r.open).length * 25 + '% penalty</span>' : ''}</p>
       <p><b>SLA ${cu.sla.target}%</b> · ${grace ? 'starts in ' + (cu.sla.start - st.t) + 's (setup time)' : `this term ${p.toFixed(2)}% ${p >= cu.sla.target ? grn('on track') : red('at risk')} · ${Math.ceil(left / 60)} min left`} · renewed ${cu.sla.renewals}x${cu.sla.misses ? ' · ' + red(cu.sla.misses + ' miss') : ''}</p>
       ${cu.apps.map((a, i) => `<div style="margin:6px 0">${shapeSVG(a.type)} <b>App ${i}</b> ${HSx.APPS[a.type].name} <span style="color:var(--mut);font-size:12px">${a.delivered.toLocaleString()} / ${a.need.toLocaleString()}${a.type === 'S' ? ' TB' : ' IOPS'} · load ${Math.round((a.util || 0) * 100)}%</span>${bar(a.delivered, a.need, a.ok ? HSx.APPS[a.type].color : '#ff5767')}</div>`).join('')}
       ${cu.grow ? growCard(cu) : ''}${cu.wasSmall ? '<span class="tag ok">Grew from a small job</span> ' : ''}${cu.grown ? `<span class="tag ok">Grown ${cu.grown}x</span> ` : ''}
@@ -917,6 +918,7 @@ function tabletHTML(tab) {
   else if (tab === 'tasks') body = tasksTab();
   else if (tab === 'goals') body = goalsTab();
   else if (tab === 'staff') body = staffTab();
+  else if (tab === 'rival') body = rivalTab();
   else if (tab === 'remote') body = remoteTab();
   else if (tab === 'sites') {
     body = `<p class="sub">Every site you open keeps running. Drive the service van between them. A fiber backbone at two sites lets servers at one feed customers at the other.</p><div class="grid">${HSx.SITES.map(si => { const S = st.sites[si.id];
@@ -1074,7 +1076,7 @@ function deskHTML() {
   const cus = st.customers.map(cu => { const p = slaPct(cu), need = cu.apps.reduce((a, x) => a + x.need, 0), got = cu.apps.reduce((a, x) => a + Math.min(x.need, x.delivered || 0), 0), ok = cu.apps.every(a => a.ok), e = cu.kind ? HSx.nextEvent(st, cu) : null;
     return `<div class="mrow" style="grid-template-columns:1.3fr 1fr auto"><div><b>${esc(cu.name)}</b>${kindTag(cu.kind)}<br><span style="color:var(--mut);font-size:12px">${esc(siteName(cu.site))} · ${money((cu.rate || 0) * 60)}/min${e ? ' · ' + (e.live ? amb((HSx.EV_NAME[e.kind] || 'busy') + ' live') : (HSx.EV_NAME[e.kind] || 'busy') + ' in ' + fmtSecs(Math.max(0, e.at - st.t))) : ''}</span></div>
       <div>${bar(got, need, ok ? '#2fe08a' : '#ff5767')}<span style="font-size:12px;color:var(--mut)">${st.t < cu.sla.start ? 'setting up' : `SLA ${p.toFixed(2)}% of ${cu.sla.target}%`}</span></div>
-      <div class="row" style="gap:6px;justify-content:flex-end">${cu.grow ? `<button class="pri" data-grow="${cu.id}:1" ${sm}>Accept growth</button>` : ok ? grn('OK') : red('short')}</div></div>`; }).join('');
+      <div class="row" style="gap:6px;justify-content:flex-end">${cu.poach ? `<button class="pri" data-match="${cu.id}" ${sm} title="${esc(HSx.RIVAL)} is courting them">Match rival ${fmtSecs(Math.max(0, cu.poach.expires - st.t))}</button>` : cu.grow ? `<button class="pri" data-grow="${cu.id}:1" ${sm}>Accept growth</button>` : ok ? grn('OK') : red('short')}</div></div>`; }).join('');
   const nB = (st.rfps || []).length, nS = (st.smalls || []).length;
   const m2 = (cus || '<p class="sub">No customers yet. Sign a small job to get going.</p>') + `<div class="row" style="margin-top:10px"><button data-open="rfp" ${sm}>Bid board${nB ? ' (' + nB + ')' : ''}</button><button data-open="small" ${sm}>Small jobs${nS ? ' (' + nS + ')' : ''}</button><button data-open="customers" ${sm}>All contracts</button></div>`;
   // 3: power and cooling
@@ -1091,6 +1093,7 @@ function deskHTML() {
   const m4 = `<div class="row" style="align-items:flex-end;justify-content:space-between"><div><div class="ch" style="font-size:26px;font-weight:700">${money(st.money)}</div><span style="color:${(st.lastNet || 0) >= 0 ? '#7ad7a0' : '#ff8a96'}">${(st.lastNet || 0) >= 0 ? '+' : ''}${money((st.lastNet || 0) * 60)}/min net</span> · level ${st.level} · reputation ${Math.round(st.rep)}</div>
     <div style="text-align:right"><svg viewBox="0 0 300 60" width="220" height="44" aria-label="Company value over time"><polyline points="${pts}" fill="none" stroke="#ff3fb4" stroke-width="2.5"/></svg><br><span style="font-size:12px;color:var(--mut)">company value ${money(HSx.companyValue(st))}</span></div></div>
     ${G ? row('<b>Crew goals</b>', `${gDone} of ${G.items.length} done${st.weekly && !st.weekly.done ? ' · weekly challenge open' : ''}`, `<button data-open="goals" ${sm}>Goals and drills</button>`) : ''}
+    ${row(`<b>${esc(HSx.RIVAL)}</b>`, HSx.rivalOf(st).bought ? grn('you own it') : `worth ${money(HSx.rivalOf(st).value)} · ${HSx.rivalOf(st).custs.length} customers${HSx.rivalWar(st) ? ' · ' + red('price war') : ''}`, `<button data-open="rival" ${sm}>Rival</button>`)}
     ${row('<b>Crew jobs</b>', jobs ? jobs + ' open' : 'none open', `<button data-open="tasks" ${sm}>Crew jobs</button>`)}
     <h4>Technicians</h4>${techs || '<p class="sub">Nobody hired yet.</p>'}<div class="row" style="margin-top:8px"><button data-open="staff" ${sm}>Hire and train</button><button data-open="shop" ${sm}>Store</button><button data-open="ledger" ${sm}>Ledger</button></div>`;
   const nAl = sick.length + (st.tickets || []).filter(t => !t.closed).length;
@@ -1283,6 +1286,9 @@ function bindPanel() {
   on('[data-site]', b => { const id = b.dataset.site; const si = HSx.SITES.find(x => x.id === id); approve(si.price, si.name, act(() => HSx.openSite(st, id) || toast('Finish the goals first', 'warn'))); });
   on('[data-fiber]', b => act(() => HSx.buyFiber(st, b.dataset.fiber) || toast('Not enough money', 'bad'))());
   on('[data-drive]', b => { closePanel(); drive(b.dataset.drive); });
+  on('[data-match]', b => act(() => { HSx.matchPoach(st, b.dataset.match) && SFX.play('cash'); })());
+  on('[data-winback]', b => { const e = HSx.rivalOf(st).custs.find(c => c.id === b.dataset.winback), site = $('wbSite') ? $('wbSite').value : curSite; if (e) approve(HSx.winBackCost(e), 'Win back ' + e.name, act(() => { HSx.winBack(st, e.id, site) ? SFX.play('level') : toast('They are not ready to come back yet', 'warn'); })); });
+  on('[data-buyout]', () => approve(HSx.buyoutPrice(st), 'Buy ' + HSx.RIVAL, act(() => { HSx.buyRival(st) ? SFX.play('level') : toast('Finish the goals first', 'warn'); })));
   on('[data-open]', b => { $('panel').classList.remove('desk'); openTablet(b.dataset.open); });
   on('[data-paint]', b => act(() => { const [id, c] = b.dataset.paint.split(':'); HSx.paintRack(st, id, c); })());
   on('[data-nick]', b => act(() => { HSx.nameRack(st, b.dataset.nick, $('rkNick').value); toast('Rack name saved', 'good'); })());
@@ -1441,11 +1447,32 @@ const kindTag = k => k && HSx.KINDS[k] ? ` <span class="tag" style="border-color
 // when the next busy spell hits a customer with its own rhythm
 function kindLine(cu) { if (!cu.kind) return ''; const e = HSx.nextEvent(st, cu); if (!e) return ''; const nm = HSx.EV_NAME[e.kind] || 'busy spell';
   return `<p style="margin:2px 0;font-size:13px">${e.live ? amb(`${nm} is live now: x${e.mul} traffic for ${fmtSecs(Math.max(0, e.at + e.dur - st.t))} more`) : `Next ${nm}: x${e.mul} traffic in <b>${fmtSecs(Math.max(0, e.at - st.t))}</b> for ${fmtSecs(e.dur)}`}</p>`; }
+function poachCard(cu) { return `<div style="margin:8px 0;padding:8px 10px;border:1px solid #ff5767;border-radius:10px;background:#2a1118"><b>${esc(HSx.RIVAL)} made them an offer</b><br><span style="font-size:13px">They leave in <b>${fmtSecs(Math.max(0, cu.poach.expires - st.t))}</b> unless every app is healthy by then, or you match the price (pay drops ${Math.round(cu.poach.cut * 100)}%).</span><div class="row" style="margin-top:6px"><button class="pri" data-match="${cu.id}">Match the price</button></div></div>`; }
+// the competitor across the street: how big it is, who it took, and how to take them back
+function rivalTab() {
+  const rv = HSx.rivalOf(st), H = rv.hist.length > 1 ? rv.hist : [[HSx.companyValue(st), rv.value], [HSx.companyValue(st), rv.value]], all = H.flat(), lo = Math.min(...all), hi = Math.max(...all), sp = Math.max(1, hi - lo);
+  const line = k => H.map((v, i) => `${(i / (H.length - 1) * 600).toFixed(1)},${(128 - (v[k] - lo) / sp * 120).toFixed(1)}`).join(' ');
+  const mine = HSx.companyValue(st), stage = HSx.rivalStage(st), sites = HSx.SITES.filter(s => st.sites[s.id].open), war = HSx.rivalWar(st);
+  const HOW = { bid: 'outbid you', nobid: 'no bid from you', poach: 'poached from you', sla: 'left you after missed SLAs' };
+  const rows = rv.custs.slice().reverse().map(e => { const cost = HSx.winBackCost(e), need = HSx.winBackRep(st, e), wait = Math.max(0, HSx.POACH_REST - (st.t - e.at)), ok = !rv.bought && !wait && st.rep >= need && st.money >= cost;
+    return `<tr><td><b>${esc(e.name)}</b>${kindTag(e.kind)}</td><td>${e.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString()).join(' ')}</td><td>${money(e.perMin)}/min</td><td><span class="tag ${e.how === 'poach' || e.how === 'sla' ? 'no' : ''}">${HOW[e.how] || e.how}</span></td>
+      <td style="white-space:nowrap">${rv.bought ? grn('pays you a share') : `<button data-winback="${e.id}" ${ok ? 'class="pri"' : 'disabled'} ${sbtn}>Win back ${money(cost)}</button> <span style="font-size:12px;color:var(--mut)">${wait ? 'just signed, ask in ' + fmtSecs(wait) : st.rep < need ? 'needs reputation ' + need : ''}</span>`}</td></tr>`; }).join('');
+  const goals = HSx.buyoutGoals(st);
+  return `<p class="sub">${esc(rv.name)} is the other data center company in town. It bids against you, cuts prices every few days and calls any customer you leave short for too long. Look out of the south windows to see its building grow.</p>
+  <div class="row" style="align-items:stretch;margin-bottom:12px">
+    <div class="card" style="flex:2 1 420px"><h3>Company value</h3><svg viewBox="0 0 600 132" style="width:100%;height:132px" role="img" aria-label="Your company value against ${esc(rv.name)} over time"><polyline points="${line(1)}" fill="none" stroke="#ff5767" stroke-width="2.5"/><polyline points="${line(0)}" fill="none" stroke="#2ee6ff" stroke-width="2.5"/></svg>
+      <div class="row" style="justify-content:space-between"><span><span style="color:#2ee6ff">■</span> You ${money(mine)}</span><span><span style="color:#ff5767">■</span> ${esc(rv.name)} ${money(rv.value)}</span></div></div>
+    <div class="card" style="flex:1 1 220px"><h3>${esc(rv.name)}${rv.bought ? ' <span class="tag ok">Yours</span>' : ''}</h3><p>Reputation ${Math.round(rv.rep)} (yours ${Math.round(st.rep)})<br>${rv.custs.length} customers · ${money(HSx.rivalIncome(st))}/min<br>Bids won ${rv.wins} · poached from you ${rv.poached} · won back ${rv.wonBack}<br>Building size ${stage} of 5</p>
+      ${rv.bought ? `<p>${grn('You own it. A quarter of its income comes to you, and nobody bids against you.')}</p>` : war ? `<p>${red('Price war: its bids are lower for another ' + fmtSecs(rv.war - st.t))}</p>` : '<p style="color:var(--mut);font-size:12px">No price war right now.</p>'}</div></div>
+  ${sites.length > 1 ? `<div class="row" style="margin-bottom:8px"><label class="tag" for="wbSite">Won-back customers go to</label><select id="wbSite">${sites.map(s2 => `<option value="${s2.id}" ${s2.id === curSite ? 'selected' : ''}>${esc(s2.name)}</option>`).join('')}</select></div>` : ''}
+  <div class="card"><h3>Its customers</h3>${rows ? `<table class="rt" style="width:100%;font-size:13px;border-collapse:collapse"><tbody>${rows}</tbody></table><p class="sub" style="margin-top:8px">Winning one back costs a signing bonus (four minutes of their pay) and needs enough reputation. They return at 5% under their old price.</p>` : '<p class="sub">None yet. It signs every bid you lose or ignore.</p>'}</div>
+  ${rv.bought ? '' : `<div class="card" style="margin-top:12px"><h3>Buy them out · ${money(HSx.buyoutPrice(st))}</h3>${goals.map(g => `<div style="font-size:13px;margin:3px 0">${g.ok ? '<span class="tag ok">Done</span>' : '<span class="tag no">Not yet</span>'} ${esc(g.label)}</div>`).join('')}<button class="pri" style="margin-top:8px" data-buyout ${goals.every(g => g.ok) ? '' : 'disabled'}>Buy ${esc(rv.name)}</button></div>`}`;
+}
 function rfpTab() {
   const open = st.rfps || [], rv = st.rival || { name: HSx.RIVAL, rep: 20, wins: 0 };
   const sites = HSx.SITES.filter(s => st.sites[s.id].open);
   const cards = open.map(f => { const left = Math.max(0, f.expires - st.t), locked = st.rep < f.rep;
-    return `<div class="card${locked ? ' lockcard' : ''}"><h3>${esc(f.name)}${kindTag(f.kind)}</h3>${f.kind ? `<p class="sub" style="margin:0 0 4px">${esc(HSx.KINDS[f.kind].note)} Pays ${Math.round((HSx.KINDS[f.kind].pay - 1) * 100)}% over a normal contract.</p>` : ''}<p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
+    return `<div class="card${locked ? ' lockcard' : ''}"><h3>${esc(f.name)}${kindTag(f.kind)}${f.war ? ' <span class="tag no">Price war</span>' : ''}</h3>${f.war ? `<p class="sub" style="margin:0 0 4px">${esc(HSx.RIVAL)} is bidding low on this one. You may need to go under list price.</p>` : ''}${f.kind ? `<p class="sub" style="margin:0 0 4px">${esc(HSx.KINDS[f.kind].note)} Pays ${Math.round((HSx.KINDS[f.kind].pay - 1) * 100)}% over a normal contract.</p>` : ''}<p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
       <p>SLA ${f.sla}% · about ${money(f.apps.reduce((a, [t, n]) => a + (t === 'S' ? 0 : n / 1000 * 0.8), 0) * f.pay * 60)}/min at list price · ${f.reqs.length ? f.reqs.length + ' later request' + (f.reqs.length > 1 ? 's' : '') + ' · ' : ''}closes in ${Math.ceil(left / 60)} min${locked ? ' · ' + red('needs reputation ' + f.rep) : ''}</p>
       <div class="row"><label class="tag" for="bid${f.id}">Your price</label><select id="bid${f.id}">${[0.8, 0.9, 1, 1.1, 1.25, 1.4].map(b => `<option value="${b}" ${b === 1 ? 'selected' : ''}>x${b.toFixed(2)} ${b < 1 ? '(under list)' : b > 1 ? '(over list)' : '(list)'}</option>`).join('')}</select>
       ${sites.length > 1 ? `<select id="bsite${f.id}" aria-label="Site">${sites.map(s => `<option value="${s.id}" ${s.id === curSite ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}
@@ -1667,6 +1694,26 @@ const facadeDay = canvasTex(128, 256, (g, w, h) => { g.fillStyle = '#9aa3ad'; g.
 const facadeNight = canvasTex(128, 256, (g, w, h) => { g.fillStyle = '#14181f'; g.fillRect(0, 0, w, h); for (let y = 8; y < h; y += 16) for (let x = 8; x < w; x += 16) { g.fillStyle = Math.random() < 0.38 ? (Math.random() < 0.7 ? '#ffd58a' : '#bfe0ff') : '#1d232c'; g.fillRect(x, y, 9, 10); } }).tex;
 const towerMat = new THREE.MeshBasicMaterial({ map: facadeDay, color: '#ffffff' });
 for (let i = 0; i < 26; i++) { const w = 6 + Math.random() * 8, hh = 10 + Math.random() * 34, d = 6 + Math.random() * 6; const t = new THREE.Mesh(new THREE.BoxGeometry(w, hh, d), towerMat); t.position.set(-60 + i * 5 + Math.random() * 3, hh / 2, WALL_Z + 40 + Math.random() * 12); outside.add(t); }
+// the rival's building across the street: it grows a stage at a time as the rival's value climbs
+const rivalHQ = new THREE.Group(); rivalHQ.position.set(8, 0, WALL_Z + 33); outside.add(rivalHQ); let rivalKey = '';
+function drawRival() {
+  if (!st || !st.sites) return; const rv = HSx.rivalOf(st), stage = HSx.rivalStage(st), key = stage + '|' + (rv.bought ? st.name : '');
+  if (key === rivalKey) return; rivalKey = key;
+  while (rivalHQ.children.length) { const o = rivalHQ.children.pop(); o.traverse(q => { q.geometry && q.geometry.dispose(); q.material && q.material.map && q.material.map !== glowTex && q.material.map.dispose(); }); }
+  const wallM = outMat(rv.bought ? '#3b5d7a' : '#5b4a6e'), trimM = outMat('#2a2433'), glassOf = (w, h) => { const tx = facadeNight.clone(); tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.repeat.set(Math.max(1, Math.round(w / 6)), Math.max(0.25, h / 12)); tx.needsUpdate = true; return new THREE.MeshBasicMaterial({ map: tx, color: '#ffffff' }); };
+  const blk = (w, h, d, x, z, m) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m || wallM); b.position.set(x, h / 2, z); rivalHQ.add(b); return b; };
+  const W = 12 + stage * 5, Hh = 5 + stage * 2.2;
+  blk(W, Hh, 10, 0, 0); blk(W + 0.4, 0.5, 10.4, 0, 0, trimM).position.y = Hh + 0.25;
+  { const g2 = new THREE.Mesh(new THREE.PlaneGeometry(W - 2, Math.max(1.5, Hh - 3.2)), glassOf(W - 2, Math.max(1.5, Hh - 3.2))); g2.position.set(0, 1.4 + (Hh - 3.2) / 2, -5.02); g2.rotation.y = Math.PI; rivalHQ.add(g2); }
+  if (stage >= 2) blk(8, Hh * 0.6, 8, -W / 2 - 4, 1);                                   // west wing
+  if (stage >= 3) { blk(8, Hh * 0.75, 8, W / 2 + 4, 1); for (let i = 0; i < stage; i++) blk(1.6, 1.2, 1.6, -W / 2 + 2 + i * 2.6, 0, trimM).position.y = Hh + 1.1; }   // east wing, rooftop coolers
+  if (stage >= 4) { const t = blk(7, Hh * 0.9, 7, -2, 1.5); t.position.y = Hh + Hh * 0.45; const g3 = new THREE.Mesh(new THREE.PlaneGeometry(6, Hh * 0.8), glassOf(6, Hh * 0.8)); g3.position.set(-2, Hh + Hh * 0.45, -2.02); g3.rotation.y = Math.PI; rivalHQ.add(g3); }
+  if (stage >= 5) { const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.2, 9, 8), trimM); mast.position.set(-2, Hh * 1.9 + 4.5, 1.5); rivalHQ.add(mast); const red2 = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: '#ff3344', blending: THREE.AdditiveBlending, transparent: true, depthWrite: false })); red2.scale.setScalar(2.4); red2.position.set(-2, Hh * 1.9 + 9, 1.5); rivalHQ.add(red2); }
+  const txt = rv.bought ? (st.name || 'Hyperscale Co.').toUpperCase().slice(0, 22) : rv.name.toUpperCase();
+  const sg = canvasTex(1024, 160, (g, w, h) => { g.fillStyle = '#0c0812'; g.fillRect(0, 0, w, h); g.fillStyle = rv.bought ? '#2ee6ff' : '#ff3fb4'; g.font = '700 104px "Chakra Petch", Inter'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, w / 2, h / 2 + 6, w - 60); });
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(W - 1, 14), Math.min(W - 1, 14) * 0.156), new THREE.MeshBasicMaterial({ map: sg.tex })); sign.position.set(0, Hh + 1.7, -5.1); sign.rotation.y = Math.PI; rivalHQ.add(sign);
+  blk(Math.min(W - 1, 14) + 0.4, 0.2, 0.3, 0, -5.1, trimM).position.y = Hh + 0.55;
+}
 // weather particles (only seen outside)
 const wxN = 2200, wxPos = new Float32Array(wxN * 3);
 for (let i = 0; i < wxN; i++) { wxPos[i * 3] = (Math.random() - 0.5) * 60; wxPos[i * 3 + 1] = Math.random() * 22; wxPos[i * 3 + 2] = WALL_Z + 0.6 + Math.random() * 30; }
@@ -2024,7 +2071,7 @@ function drawTasks() {
   Object.values(want).forEach(t => { if (taskMarks[t.id]) return; const r = HSx.rack(st, t.rack), s = label((String(t.id).startsWith('drill') ? 'DRILL · ' : 'JOB · ') + t.text.slice(0, 22), String(t.id).startsWith('drill') ? '#ff5767' : taskMine(t) ? '#ffb020' : '#8fa3bd', 420, 64, 26); s.position.copy(rackPoint(r, [0, 2.3 + 0.2 * (Object.keys(taskMarks).filter(k => want[k] && want[k].rack === t.rack).length), 0])); s.scale.set(1.05, 0.16, 1); scene.add(s); taskMarks[t.id] = s; });
 }
 function hud() {
-  drawTasks(); if (siteSign.mesh && st && siteSign.name !== st.name) applySiteLook();
+  drawTasks(); drawRival(); if (siteSign.mesh && st && siteSign.name !== st.name) applySiteLook();
   $('sMoney').textContent = money(st.money); $('sInc').textContent = (st.lastNet >= 0 ? '+' : '') + money((st.lastNet || 0) * 60) + '/min net';
   if (!careerOn) return;
   $('sLvl').textContent = 'Level ' + st.level + ' · ' + Math.floor(st.sp || 0).toLocaleString() + ' XP'; const lo = HSx.LEVEL_XP[st.level], hi = HSx.LEVEL_XP[st.level + 1] || lo + 1; $('sXp').style.width = Math.min(100, (st.xp - lo) / (hi - lo) * 100) + '%';
@@ -2054,7 +2101,7 @@ function fillAll() { st.freeUnlock = true; st.money = 1e7; st.level = 12; st.rep
   HSx.tick(st); applySiteLook(); syncScene(); drawWall(); }
 function aimAt(pt, normal, dist) { const eye = pt.clone().add(normal.clone().multiplyScalar(dist || 0.6)); P.pos.copy(eye); const d = pt.clone().sub(eye); P.yaw = Math.atan2(-d.x, -d.z); P.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z)); }
 const aimCore = (id, port) => aimAt(corePortPoint(id, port), new THREE.Vector3(0, 0, 1), 0.7);
-window.__hs = { net: NET, HSx, SFX, openDesk, OFFICE, onSnap, world, aimCore, V4, openServer, fillAll, renderer, scene, camera, get st() { return st; }, openTablet, openRack, openInfra, P, use, step, setLook: (y, p) => { P.yaw = y; P.pitch = p; }, get look() { return { hit: lookHit, port: lookPort }; }, get mode() { return cableMode; } };
+window.__hs = { net: NET, HSx, SFX, openDesk, OFFICE, drawRival, onSnap, world, aimCore, V4, openServer, fillAll, renderer, scene, camera, get st() { return st; }, openTablet, openRack, openInfra, P, use, step, setLook: (y, p) => { P.yaw = y; P.pitch = p; }, get look() { return { hit: lookHit, port: lookPort }; }, get mode() { return cableMode; } };
 void drawCareers(); drawRunning();
 requestAnimationFrame(frame);
 }

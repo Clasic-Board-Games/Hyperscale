@@ -879,7 +879,7 @@ const root = {};
             say(st, `${cu.name} SLA missed (${pct.toFixed(2)}% of ${S2.target}%). Service credit -$${credit.toLocaleString()}. Miss again and they leave.`, 'bad'); }
           Object.assign(S2, { start: st.t, upT: 0, totT: 0, income: 0 }); } }
     });
-    tickGrowth(st); tickGoals(st); tickDrill(st);
+    tickGrowth(st); tickGoals(st); tickDrill(st); tickRival(st);
     if (st.customers.length) { st.upHist.push(st.customers.every(c => c.apps.every(a => a.ok)) ? 1 : 0); if (st.upHist.length > DAY) st.upHist.shift(); }
     st.ledger.contracts += income;
     let spot = 0; eachOnline(st, d => { if (!d.assign && spec(d).iops) spot += spec(d).iops / 1000 * PAY_PER_KIOPS * SPOT_RATE; });
@@ -916,7 +916,8 @@ const root = {};
     tickPager(st); tickRfps(st, R); tickSmalls(st); tickMarket(st, R); tickAchievements(st);
     return st;
   }
-  function leave(st, cu) {
+  function leave(st, cu, how) {
+    if (!rivalOf(st).bought) rivalTake(st, cu, how || 'sla');
     st.racks.forEach(r => r.bays.forEach(d => { if (!d) return; d.vms = (d.vms || []).filter(t => t.cust !== cu.id); if (d.assign && d.assign !== 'agent' && d.assign.cust === cu.id) d.assign = d.vms.shift() || null; }));
     st.customers = st.customers.filter(c => c !== cu); if (CUSTOMERS.some(c => c.id === cu.id) && !st.leads.includes(cu.id)) st.leads.push(cu.id); st.rep = Math.max(0, st.rep - 8);
   }
@@ -1034,7 +1035,7 @@ const root = {};
   // ---- RFP board: customers ask for bids, NimbusCore bids too ----
   function tickRfps(st, R) {
     st.rfps = st.rfps || []; st.rival = st.rival || { name: RIVAL, rep: 20, wins: 0 };
-    st.rfps = st.rfps.filter(f => { if (st.t < f.expires) return true; st.rival.wins++; st.rival.rep = Math.min(100, st.rival.rep + 1); say(st, `${RIVAL} won ${f.name}'s contract (no bid from you)`, 'info'); return false; });
+    st.rfps = st.rfps.filter(f => { if (st.t < f.expires) return true; if (st.rival.bought) return false; st.rival.wins++; st.rival.rep = Math.min(100, st.rival.rep + 1); rivalTake(st, f, 'nobid'); say(st, `${RIVAL} won ${f.name}'s contract (no bid from you)`, 'info'); return false; });
     if (st.rfps.length < RFP_MAX && (st.t % RFP_EVERY === 0 || !st.rfps.length && st.t % 30 === 0)) {
       const pool = CUSTOMERS.filter(c => c.rep <= st.rep + 15); const def = pool[Math.floor(R() * pool.length)] || CUSTOMERS[0];
       const scale = 0.8 + R() * 0.6 + st.level * 0.04;
@@ -1048,18 +1049,22 @@ const root = {};
     }
   }
   // bid = price multiplier (0.7 = 30% under list, 1.4 = 40% over). Lower price and higher reputation win.
-  function bidRfp(st, fid, bid, site) {
-    const f = (st.rfps || []).find(x => x.id === fid); bid = Math.max(0.7, Math.min(1.5, +bid || 1)); site = site || 'garage';
-    if (!f || st.rep < f.rep || !st.sites[site] || !st.sites[site].open) return null;
-    const ours = bid * (1 - st.rep / 250), theirs = f.rivalBid * (1 - st.rival.rep / 250);
-    st.rfps = st.rfps.filter(x => x !== f);
-    if (ours > theirs) { st.rival.wins++; st.rival.rep = Math.min(100, st.rival.rep + 1); say(st, `${RIVAL} won ${f.name} at x${f.rivalBid.toFixed(2)}. Your x${bid.toFixed(2)} was too high for your reputation.`, 'bad'); return { won: false, rival: f.rivalBid }; }
+  function signFrom(st, f, bid, site) {
     const n = (st.custN = (st.custN || 0) + 1);
     const cu = { id: f.def + '-' + n, def: f.def, kind: f.kind, name: f.name, pay: +(f.pay * bid).toFixed(3), signedAt: st.t, n, site, bid,
       apps: f.apps.map(([type, need], i) => ({ type, need, vlan: 100 + ((n * 37 + i * 211) % 800), net: `${[69, 172, 59, 48, 25][(n + i) % 5]}.${n * 3 + i}.${10 + i}.0/27`, delivered: 0, ok: false, subnet: false, ruleOk: false, sshOk: false })),
       reqs: f.reqs.map(r => Object.assign({ open: false, done: false, appearAt: st.t + 90 }, r)), unmetFor: 0, office: `203.0.113.${(10 + n * 7) % 250}/32`,
       sla: { target: f.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
-    st.customers.push(cu); st.stats.rfpsWon = (st.stats.rfpsWon || 0) + 1; st.xp += 100;
+    st.customers.push(cu); return cu;
+  }
+  function bidRfp(st, fid, bid, site) {
+    const f = (st.rfps || []).find(x => x.id === fid); bid = Math.max(0.7, Math.min(1.5, +bid || 1)); site = site || 'garage';
+    if (!f || st.rep < f.rep || !st.sites[site] || !st.sites[site].open) return null;
+    const ours = bid * (1 - st.rep / 250), theirs = f.rivalBid * (1 - st.rival.rep / 250);
+    st.rfps = st.rfps.filter(x => x !== f);
+    if (ours > theirs) { st.rival.wins++; st.rival.rep = Math.min(100, st.rival.rep + 1); rivalTake(st, f, 'bid'); say(st, `${RIVAL} won ${f.name} at x${f.rivalBid.toFixed(2)}. Your x${bid.toFixed(2)} was too high for your reputation.`, 'bad'); return { won: false, rival: f.rivalBid }; }
+    const cu = signFrom(st, f, bid, site);
+    st.stats.rfpsWon = (st.stats.rfpsWon || 0) + 1; st.xp += 100;
     say(st, `Won ${f.name} at x${bid.toFixed(2)} (${RIVAL} bid x${f.rivalBid.toFixed(2)}) · SLA ${f.sla}%`, 'good'); return { won: true, cu };
   }
   // ---- small jobs: tiny walk-in contracts with a fixed price. No bid, no rival, no reputation needed. ----
@@ -1135,6 +1140,8 @@ const root = {};
     { id: 'level-10', name: 'Big league', desc: 'Reach company level 10', test: st => st.level >= 10 },
     { id: 'three-sites', name: 'Campus', desc: 'Open all three sites', test: st => SITES.every(s => st.sites[s.id].open) },
     { id: 'million', name: 'Seven figures', desc: 'Company value over $1,000,000', test: st => companyValue(st) >= 1e6 },
+    { id: 'win-back', name: 'Welcome back', desc: `Win a customer back from ${RIVAL}`, test: st => ((st.rival || {}).wonBack || 0) >= 1 },
+    { id: 'takeover', name: 'Hostile takeover', desc: `Buy out ${RIVAL}`, test: st => !!(st.rival || {}).bought },
     { id: 'rfp-5', name: 'Deal maker', desc: `Win 5 RFPs against ${RIVAL}`, test: st => (st.stats.rfpsWon || 0) >= 5 },
     { id: 'pager-25', name: 'On call', desc: 'Close 25 tickets on time', test: st => (st.stats.ticketsOnTime || 0) >= 25 },
     { id: 'ddos', name: 'Scrubbed', desc: 'Stop a DDoS attack', test: st => (st.stats.ddosStopped || 0) >= 1 },
@@ -1458,6 +1465,58 @@ const root = {};
   function perkOn(st, pid) { const C = st.crew; if (!C) return false; for (const k in C) if (C[k].perks.includes(pid)) return true; return false; }
 
 
+  // ---- the rival: NimbusCore grows, undercuts bids, courts unhappy customers, and can be bought out in the end ----
+  const POACH_AFTER = 150, POACH_SECS = 150, POACH_CUT = 0.1, POACH_REST = DAY / 2, WAR_CUT = 0.88, BUYOUT_LVL = 10;
+  const RIVAL_STAGES = [0, 60000, 150000, 400000, 1000000];
+  function rivalOf(st) { const r = st.rival = st.rival || { name: RIVAL, rep: 20, wins: 0 }; if (r.value == null) Object.assign(r, { value: 20000, hist: [], custs: [], war: 0, poached: 0, wonBack: 0 }); return r; }
+  const perMinOf = (apps, pay) => Math.round(apps.reduce((a, [t, n]) => a + (t === 'S' ? n * 0.02 : n / 1000 * 0.8), 0) * pay * 60);
+  // the rival signs a customer: from a bid it won, a bid nobody answered, or one of yours that walked
+  function rivalTake(st, src, how) { const rv = rivalOf(st), apps = src.apps.map(a => (Array.isArray(a) ? a.slice() : [a.type, a.need]));
+    rv.custs.push({ id: sid(st, 'N'), name: src.name, kind: src.kind, def: src.def || src.id, apps, pay: src.pay, sla: typeof src.sla === 'object' ? src.sla.target : src.sla, perMin: perMinOf(apps, src.pay), how, at: st.t });
+    if (rv.custs.length > 40) rv.custs.shift(); }
+  const rivalIncome = st => rivalOf(st).custs.reduce((a, c) => a + c.perMin, 0);
+  const rivalStage = st => { const rv = rivalOf(st); let k = 1; RIVAL_STAGES.forEach((v, i) => { if (rv.value >= v) k = i + 1; }); return k; };
+  const rivalWar = st => !rivalOf(st).bought && rivalOf(st).war > st.t;
+  function tickRival(st) {
+    const rv = rivalOf(st), mine = companyValue(st);
+    (st.rfps || []).forEach(f => { if (f.rv) return; f.rv = 1; if (rv.bought) f.rivalBid = 9; else if (rivalWar(st)) { f.rivalBid = +(f.rivalBid * WAR_CUT).toFixed(2); f.war = true; } });
+    if (st.t % 10 === 0) { const inc = rivalIncome(st);
+      if (rv.bought) { const div = Math.round(inc * 0.25 / 6); if (div) { st.money += div; st.ledger.contracts += div; } }
+      else rv.value += Math.round(inc * 0.35 / 6 + (20 + 10 * st.level) * (rv.value < mine * 0.5 ? 3 : 1)); }
+    if (st.t % 60 === 0) { rv.hist.push([Math.round(mine), Math.round(rv.value)]); if (rv.hist.length > 80) rv.hist.shift(); }
+    if (rv.bought) return;
+    // every third day the rival cuts its prices for a day, once you are big enough to notice
+    if (st.t % DAY === 0 && Math.floor(st.t / DAY) % 3 === 2 && st.customers.length >= 3) { rv.war = st.t + DAY; say(st, `${RIVAL} started a price war: its bids are ${Math.round((1 - WAR_CUT) * 100)}% lower until this time tomorrow`, 'warn'); }
+    // an unhappy customer gets a call from the rival
+    st.customers.slice().forEach(cu => {
+      if (st.drill && st.drill.site === cu.site) return;
+      if (!cu.wasOk && cu.apps.every(x => x.ok)) cu.wasOk = 1;     // only customers you once served well get the call; ones you never got running fall under the SLA rules
+      if (!cu.poach) { if (cu.wasOk && Math.min(cu.unmetFor || 0, st.t - cu.sla.start) >= POACH_AFTER && st.t >= (cu.poachRest || 0)) { cu.poach = { expires: st.t + POACH_SECS, cut: POACH_CUT };
+          say(st, `${RIVAL} is courting ${cu.name}. Fix their service or match the offer within ${Math.round(POACH_SECS / 60 * 10) / 10} min, or they leave.`, 'bad'); st.events.push({ type: 'poach', id: cu.id }); } return; }
+      if (st.t < cu.poach.expires) return;
+      delete cu.poach; cu.poachRest = st.t + POACH_REST;
+      if (cu.apps.every(a => a.ok)) { say(st, `${cu.name} turned ${RIVAL} down: their service is healthy again`, 'good'); return; }
+      rv.poached++; rv.rep = Math.min(100, rv.rep + 2); say(st, `${cu.name} left for ${RIVAL}. You can try to win them back from the Rival page.`, 'bad'); leave(st, cu, 'poach'); });
+  }
+  // keep a courted customer by matching the rival's price
+  function matchPoach(st, cid) { const cu = st.customers.find(c => c.id === cid); if (!cu || !cu.poach) return false;
+    cu.pay = +(cu.pay * (1 - cu.poach.cut)).toFixed(3); delete cu.poach; cu.poachRest = st.t + POACH_REST; cu.unmetFor = 0; say(st, `${cu.name} stays: you matched ${RIVAL}'s price (pay -${Math.round(POACH_CUT * 100)}%)`, 'warn'); return true; }
+  const winBackCost = e => e.perMin * 4;
+  const winBackRep = (st, e) => Math.max(0, Math.min(90, Math.round(rivalOf(st).rep - (e.how === 'poach' || e.how === 'sla' ? 0 : 5))));
+  function winBack(st, nid, site) { const rv = rivalOf(st), e = rv.custs.find(c => c.id === nid); site = site || 'garage';
+    if (!e || rv.bought || !st.sites[site] || !st.sites[site].open || st.t - e.at < POACH_REST || st.rep < winBackRep(st, e) || st.money < winBackCost(e)) return null;
+    st.money -= winBackCost(e); st.ledger.spent += winBackCost(e); rv.custs = rv.custs.filter(c => c !== e); rv.wonBack++; rv.rep = Math.max(0, rv.rep - 1); st.rep = Math.min(100, st.rep + 2);
+    const cu = signFrom(st, { def: e.def, kind: e.kind, name: e.name, pay: e.pay, sla: e.sla, apps: e.apps, reqs: [] }, 0.95, site);
+    say(st, `${e.name} came back from ${RIVAL} for a $${winBackCost(e).toLocaleString()} signing bonus`, 'good'); return cu; }
+  const buyoutPrice = st => Math.round(rivalOf(st).value * 1.2 / 1000) * 1000;
+  function buyoutGoals(st) { const rv = rivalOf(st), p = buyoutPrice(st);
+    return [{ label: 'Company level ' + BUYOUT_LVL, ok: st.level >= BUYOUT_LVL }, { label: `Your company is worth 1.5 times ${RIVAL} ($${Math.round(rv.value * 1.5).toLocaleString()})`, ok: companyValue(st) >= rv.value * 1.5 },
+      { label: `$${p.toLocaleString()} in the bank`, ok: st.money >= p }]; }
+  function buyRival(st) { const rv = rivalOf(st); if (rv.bought || !buyoutGoals(st).every(g => g.ok)) return false; const p = buyoutPrice(st);
+    st.money -= p; st.ledger.spent += p; rv.bought = st.t; rv.war = 0; st.rep = Math.min(100, st.rep + 10); st.xp += 2000; st.customers.forEach(cu => { delete cu.poach; });
+    (st.rfps || []).forEach(f => { f.rivalBid = 9; f.war = false; });
+    say(st, `You bought ${RIVAL} for $${p.toLocaleString()}. Its customers now pay you a share, and nobody bids against you.`, 'good'); return true; }
+
   // ---- customer types with their own rhythm: game studios peak every evening, AI labs run short heavy bursts, streamers book live shows ----
   const KINDS = {
     game:   { name: 'Game studio', note: 'Players pile in every evening: x1.6 from 18:00 to 23:00.', pay: 1.2, app: 'W', names: ['Pixel Forge', 'Dragon Byte Games', 'Lucky Loot Studio', 'Turbo Turtle Games', 'Mighty Meeple'] },
@@ -1543,7 +1602,8 @@ const root = {};
     pipeLen, pipePrice, buyPipe, serviceGear, fuelPrice, orderFuel,
     TECH_SKILLS, TECH_RETRAIN, TECH_MAX, TECH_MAX_LVL, TECH_SALARY, team, assignTech, trainTech, fireTech, techSecs, tickGrowth, answerGrowth, GROW_AFTER, GROW_GRACE, moveToRack, saveTemplate, dropTemplate, templateCost, applyTemplate, addTask, doneTask, dropTask,
     GOAL_DEFS, goalNow, goalText, goalPay, tickGoals, WEEK, DRILL_SECS, drillReady, startDrill, tickDrill, PERKS, PERK_XP, crewOf, crewXp, perkSlots, pickPerk, perkOn,
-    KINDS, EV_NAME, nextEvent, tickKinds, sitePremium, addSites, PAINTS, paintRack, nameRack, nameZone, zoneName, renameCompany };
+    KINDS, EV_NAME, nextEvent, tickKinds, sitePremium, addSites, PAINTS, paintRack, nameRack, nameZone, zoneName, renameCompany,
+    rivalOf, rivalTake, rivalIncome, rivalStage, rivalWar, tickRival, matchPoach, winBack, winBackCost, winBackRep, buyoutPrice, buyoutGoals, buyRival, POACH_SECS, POACH_REST, BUYOUT_LVL };
 }
 export const HS = root.HS;
 export default HS;

@@ -620,6 +620,7 @@ describe('new customer types, the edge site and decorating', () => {
     const mk = (kind, id) => { const f = { id, def: 'k-' + kind, kind, name: 'Test ' + kind, rep: 0, sla: 99, pay: HS.KINDS[kind].pay, apps: [['W', 4000]], reqs: [], expires: st.t + 999, rivalBid: 9 }; st.rfps.push(f); return HS.bidRfp(st, id, 1.0).cu; };
     const g = mk('game', 'F_g'), s2 = mk('stream', 'F_s');
     expect(g && g.kind).toBe('game');
+    g.poachRest = s2.poachRest = 1e12;                          // nobody serves them in this test, so keep the rival away
     run(st, g.sla.start - st.t + 2);
     const peak = HS.nextEvent(st, g), show = HS.nextEvent(st, s2);
     expect(peak.kind).toBe('peak'); expect(show.kind).toBe('show');
@@ -656,6 +657,59 @@ describe('new customer types, the edge site and decorating', () => {
     HS.nameZone(st, 'GA', 'Dragon Row'); expect(HS.zoneName(st, 'GA')).toBe('Dragon Row');
     HS.nameZone(st, 'GA', ''); expect(HS.zoneName(st, 'GA')).toBe('Garage bay');
     expect(HS.renameCompany(st, 'Hardy Hosting')).toBe(true); expect(st.name).toBe('Hardy Hosting');
+  });
+});
+
+describe('the rival company', () => {
+  it('grows over time, keeps a value history and signs the bids you lose', () => {
+    const { st } = wiredGarage(); const rv = HS.rivalOf(st), v0 = rv.value;
+    st.rfps.push({ id: 'F_r', def: 'c1', name: 'Lost Cause Ltd', rep: 0, sla: 99, pay: 1, apps: [['W', 6000]], reqs: [], expires: st.t + 999, rivalBid: 0.5 });
+    expect(HS.bidRfp(st, 'F_r', 1.4).won).toBe(false);
+    expect(rv.custs.some(c => c.name === 'Lost Cause Ltd' && c.how === 'bid')).toBe(true);
+    run(st, 130);
+    expect(rv.value).toBeGreaterThan(v0);
+    expect(rv.hist.length).toBeGreaterThan(0);
+    expect(HS.rivalIncome(st)).toBeGreaterThan(0);
+    expect(HS.rivalStage(st)).toBe(1);
+  });
+
+  it('courts an unhappy customer: match the price to keep them, or lose them and win them back', () => {
+    const { st } = wiredGarage(); st.rep = 60; st.money = 1e6;
+    const mk = id => { st.rfps.push({ id, def: 'c1', name: 'Shaky ' + id, rep: 0, sla: 99, pay: 1, apps: [['W', 6000]], reqs: [], expires: st.t + 999, rivalBid: 9 }); return HS.bidRfp(st, id, 1).cu; };
+    const a = mk('F_a'), b = mk('F_b');
+    a.wasOk = b.wasOk = 1;                                       // they were served well once
+    run(st, a.sla.start - st.t + 160);                           // nobody serves them
+    expect(a.poach).toBeTruthy(); expect(b.poach).toBeTruthy();
+    const pay = a.pay; expect(HS.matchPoach(st, a.id)).toBe(true);
+    expect(a.pay).toBeLessThan(pay); expect(a.poach).toBeUndefined();
+    run(st, HS.POACH_SECS + 2);
+    expect(st.customers.includes(a)).toBe(true);
+    expect(st.customers.includes(b)).toBe(false);                // b left for the rival
+    const rv = HS.rivalOf(st), e = rv.custs.find(c => c.name === b.name);
+    expect(e.how).toBe('poach'); expect(rv.poached).toBe(1);
+    expect(HS.winBack(st, e.id, 'garage')).toBe(null);           // too soon
+    e.at = st.t - HS.POACH_REST; a.poachRest = 1e12; st.rep = 90;
+    const m0 = st.money, back = HS.winBack(st, e.id, 'garage');
+    expect(back.name).toBe(b.name);
+    expect(st.money).toBe(m0 - HS.winBackCost(e));
+    expect(rv.wonBack).toBe(1);
+  });
+
+  it('cuts its bids in a price war and can be bought out late in the game', () => {
+    const { st } = wiredGarage(); const rv = HS.rivalOf(st);
+    rv.war = st.t + 500; st.rfps.push({ id: 'F_w', def: 'c1', name: 'War Co', rep: 0, sla: 99, pay: 1, apps: [['W', 6000]], reqs: [], expires: st.t + 999, rivalBid: 1 });
+    HS.tick(st);
+    expect(st.rfps.find(f => f.id === 'F_w').rivalBid).toBeCloseTo(0.88, 2);
+    expect(HS.buyRival(st)).toBe(false);
+    st.level = 10; st.money = 5e6;
+    expect(HS.buyoutGoals(st).every(g => g.ok)).toBe(true);
+    const price = HS.buyoutPrice(st), m0 = st.money;
+    expect(HS.buyRival(st)).toBe(true);
+    expect(st.money).toBe(m0 - price);
+    expect(st.rfps.find(f => f.id === 'F_w').rivalBid).toBe(9);
+    rv.custs.push({ id: 'N_x', name: 'Div Co', apps: [['W', 60000]], pay: 1, sla: 99, perMin: 2880, how: 'bid', at: 0 });
+    const m1 = st.money; run(st, 10);
+    expect(st.money).toBeGreaterThan(m1 - 200);                  // dividends arrive, and nobody is poached any more
   });
 });
 

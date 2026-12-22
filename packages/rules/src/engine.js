@@ -320,7 +320,7 @@ const root = {};
     if (remote && !managed(st, r, d)) return false;
     if (op === 'reboot') { if (d.broken || d.buildLeft > 0) return false; d.hung = false; d.buildLeft = REBOOT_SECS; d.buildWhat = 'reboot'; }
     else if (op === 'off') { if (d.off) return false; d.off = true; } else if (op === 'on') { if (!d.off) return false; d.off = false; }
-    else if (op === 'setup') { if (d.setup !== false || d.buildLeft > 0 || d.broken) return false; d.setup = true; d.buildLeft = SETUP_SECS; d.buildWhat = 'setup'; }
+    else if (op === 'setup') { if (d.setup !== false || d.buildLeft > 0 || d.broken) return false; d.setup = true; d.buildLeft = perkOn(st, 'hands') ? Math.ceil(SETUP_SECS * 0.6) : SETUP_SECS; d.buildWhat = 'setup'; }
     else if (op === 'diag') { if (!d.broken || d.diag) return false; d.diag = true; say(st, `Diagnosed ${cat(d.model).name} in ${r.label}: the repair will cost half`, 'good'); }
     else return false;
     return true;
@@ -523,7 +523,7 @@ const root = {};
       reqs: def.reqs.map(r => Object.assign({ open: false, done: false, appearAt: st.t + 90 }, r)), unmetFor: 0,
       office: `203.0.113.${10 + n * 7}/32`,
       sla: { target: def.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
-    st.customers.push(cu); st.leads = st.leads.filter(x => x !== cid);
+    st.customers.push(cu); st.leads = st.leads.filter(x => x !== cid); st.stats.signed = (st.stats.signed || 0) + 1;
     say(st, `Signed ${def.name} (${cu.apps.map(a => APPS[a.type].name).join(', ')}) · SLA ${def.sla}% for ${SLA_TERM / DAY} days`, 'good');
     return cu;
   }
@@ -595,7 +595,7 @@ const root = {};
   function repair(st, devId) {
     const d = findAny(st, devId); if (!d || !d.broken) return false;
     const cost = Math.round((d.model ? repairCost(d.model) : 400) * (d.diag ? 0.5 : 1)); if (!spend(st, cost)) return false; delete d.diag;
-    d.broken = false; d.age = Math.round(d.age * 0.5); if (d.tripped !== undefined) d.tripped = false; say(st, 'Repaired ' + (d.model ? cat(d.model).name : d.name), 'good'); return true;
+    d.broken = false; st.stats.repairs = (st.stats.repairs || 0) + 1; d.age = Math.round(d.age * 0.5); if (d.tripped !== undefined) d.tripped = false; say(st, 'Repaired ' + (d.model ? cat(d.model).name : d.name), 'good'); return true;
   }
   // a core switch that locked up comes back with a reboot (the crew catches the green on the client, the fix happens here)
   function rebootCore(st, coreId) {
@@ -625,7 +625,7 @@ const root = {};
   function tickTechs(st, broken) {
     const T = team(st); st.techJobs = (st.techJobs || []).filter(j => T.some(k => k.id === j.tech));
     st.techJobs = st.techJobs.filter(j => { if (--j.left > 0) return true; const k = T.find(x => x.id === j.tech);
-      if (repair(st, j.id) && k) { k.xp++; k.jobs = (k.jobs || 0) + 1; if (k.lvl < TECH_MAX_LVL && k.xp >= TECH_XP * k.lvl) { k.xp = 0; k.lvl++; say(st, `${k.name} reached level ${k.lvl}: repairs are faster`, 'good'); } } return false; });
+      if (repair(st, j.id) && k) { k.xp++; k.jobs = (k.jobs || 0) + 1; if (perkOn(st, 'mentor')) k.xp += 0.5; if (k.lvl < TECH_MAX_LVL && k.xp >= TECH_XP * k.lvl) { k.xp = 0; k.lvl++; say(st, `${k.name} reached level ${k.lvl}: repairs are faster`, 'good'); } } return false; });
     const open = broken.filter(b => !st.techJobs.some(j => j.id === b.id));
     // first every free technician takes a job in their own skill, then the rest take whatever is left
     [true, false].forEach(own => T.filter(k => !st.techJobs.some(j => j.tech === k.id)).sort((a, b) => b.lvl - a.lvl).forEach(k => {
@@ -857,11 +857,12 @@ const root = {};
       cu.reqs.forEach(rq => { if (!rq.open && !rq.done && st.t >= rq.appearAt) { rq.open = true; say(st, `${cu.name} opened a service request (-25% income until done)`, 'warn'); }
         if (rq.open && reqMet(st, cu, rq).ok) { rq.open = false; rq.done = true; st.money += 2500; st.xp += 150; say(st, `${cu.name} request complete: +$2,500`, 'good'); } });
       const open = cu.reqs.filter(r => r.open).length + (cu.apps.some(a => a.ruleOk) && st.attacks.some(x => x.open && x.site === cu.site) ? 1 : 0);
-      const pay = base * cu.pay * Math.max(0, 1 - 0.25 * open);
+      const pay = base * cu.pay * Math.max(0, 1 - 0.25 * open) * (perkOn(st, 'deal') ? 1.03 : 1);
       cu.rate = pay; income += pay;
       if (full) { st.rep = Math.min(100, st.rep + 0.02); cu.unmetFor = 0; cu.happyFor = (cu.happyFor || 0) + 1; }
+      else if (st.drill && st.drill.site === cu.site) { /* a drill is running here: no blame */ }
       else { cu.happyFor = 0; cu.unmetFor++; if (cu.unmetFor > 120) st.rep = Math.max(0, st.rep - 0.03); }
-      const S2 = cu.sla; if (st.t >= S2.start) { S2.totT++; if (full) S2.upT++; S2.income += pay;
+      const S2 = cu.sla; if (st.t >= S2.start && !(st.drill && st.drill.site === cu.site)) { S2.totT++; if (full) S2.upT++; S2.income += pay;
         if (S2.totT >= SLA_TERM) { const pct = S2.upT / S2.totT * 100;
           if (pct >= S2.target) { S2.renewals++; cu.pay = +(cu.pay * 1.08).toFixed(3); st.rep = Math.min(100, st.rep + 3); st.money += 3000; st.xp += 250; say(st, `${cu.name} renewed: ${pct.toFixed(2)}% uptime beat the ${S2.target}% SLA. Pay +8%, +$3,000`, 'good'); }
           else { const credit = Math.round(S2.income * 0.1); st.money -= credit; st.ledger.credits += credit; S2.misses++;
@@ -869,7 +870,7 @@ const root = {};
             say(st, `${cu.name} SLA missed (${pct.toFixed(2)}% of ${S2.target}%). Service credit -$${credit.toLocaleString()}. Miss again and they leave.`, 'bad'); }
           Object.assign(S2, { start: st.t, upT: 0, totT: 0, income: 0 }); } }
     });
-    tickGrowth(st);
+    tickGrowth(st); tickGoals(st); tickDrill(st);
     if (st.customers.length) { st.upHist.push(st.customers.every(c => c.apps.every(a => a.ok)) ? 1 : 0); if (st.upHist.length > DAY) st.upHist.shift(); }
     st.ledger.contracts += income;
     let spot = 0; eachOnline(st, d => { if (!d.assign && spec(d).iops) spot += spec(d).iops / 1000 * PAY_PER_KIOPS * SPOT_RATE; });
@@ -885,6 +886,7 @@ const root = {};
       const gridKw = S.grid.up ? ownPower(st, si, Math.max(0, fac - prime)) : 0;
       S.it = it; S.cool = cool; S.fac = fac; S.pue = it > 0 ? fac / it : 0; S.bill = gridKw * POWER_RATE * touMul(st); S.gridKw = gridKw; bill += S.bill;
       S.isp.forEach(L => ispFee += PROVIDERS[L.prov].fee[L.gbps]); });
+    if (perkOn(st, 'power')) bill *= 0.95;
     st.money -= bill + ispFee; st.ledger.power += bill; st.ledger.isp += ispFee; st.lastBill = bill; st.lastIsp = ispFee;
     const itAll = SITES.reduce((a, si) => a + (st.sites[si.id].it || 0), 0), facAll = SITES.reduce((a, si) => a + (st.sites[si.id].fac || 0), 0);
     st.pue = itAll ? facAll / itAll : 0; st.pueHist = st.pueHist || []; if (itAll) { st.pueHist.push(st.pue); if (st.pueHist.length > DAY) st.pueHist.shift(); }
@@ -1068,14 +1070,14 @@ const root = {};
       apps: f.apps.map(([type, need], i) => ({ type, need, vlan: 100 + ((n * 37 + i * 211) % 800), net: `${[69, 172, 59, 48, 25][(n + i) % 5]}.${n * 3 + i}.${10 + i}.0/27`, delivered: 0, ok: false, subnet: false, ruleOk: false, sshOk: false })),
       reqs: [], unmetFor: 0, office: `203.0.113.${(10 + n * 7) % 250}/32`,
       sla: { target: f.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
-    st.customers.push(cu); st.stats.smallJobs = (st.stats.smallJobs || 0) + 1; st.xp += 25;
+    st.customers.push(cu); st.stats.smallJobs = (st.stats.smallJobs || 0) + 1; st.stats.signed = (st.stats.signed || 0) + 1; st.xp += 25;
     say(st, `Signed small job ${f.name} (${APPS[f.apps[0][0]].name}) · SLA ${f.sla}%`, 'good'); return cu;
   }
   function declineRfp(st, fid) { const n = (st.rfps || []).length; st.rfps = (st.rfps || []).filter(f => f.id !== fid); return st.rfps.length < n; }
 
   // ---- used-gear market: sell old gear, buy refurbished ----
   const mkt = (st, model) => { const c = cat(model), m = st.market || {}; return c.app === 'G' ? (m.G || 1) : 1; };
-  function sellValue(st, x) { const c = cat(x.model); return Math.round(c.price * 0.55 * Math.max(0.15, 1 - (x.age || 0) / (c.life || 2000)) * mkt(st, x.model) * (x.broken ? 0.3 : 1)); }
+  function sellValue(st, x) { const c = cat(x.model); return Math.round(c.price * (perkOn(st, 'scrounge') ? 0.65 : 0.55) * Math.max(0.15, 1 - (x.age || 0) / (c.life || 2000)) * mkt(st, x.model) * (x.broken ? 0.3 : 1)); }
   function sellDevice(st, devId) {
     for (const r of st.racks) {
       const i = r.bays.findIndex(d => d && d.id === devId);
@@ -1320,7 +1322,7 @@ const root = {};
   function answerGrowth(st, cid, yes) {
     const cu = st.customers.find(c => c.id === cid); if (!cu || !cu.grow) return false; const g = cu.grow; delete cu.grow; cu.happyFor = 0;
     if (!yes) { say(st, `Told ${cu.name} not right now. They will ask again later.`); return true; }
-    const a = cu.apps[g.app]; a.need += g.add; cu.pay = g.pay; cu.grown = (cu.grown || 0) + 1; st.money += g.bonus; st.xp += 100; st.rep = Math.min(100, st.rep + 1);
+    st.stats.grows = (st.stats.grows || 0) + 1; const a = cu.apps[g.app]; a.need += g.add; cu.pay = g.pay; cu.grown = (cu.grown || 0) + 1; st.money += g.bonus; st.xp += 100; st.rep = Math.min(100, st.rep + 1);
     cu.sla.start = Math.max(cu.sla.start, st.t + GROW_GRACE);                     // time to add the servers before the SLA clock runs again
     if (g.kind === 'contract') { cu.small = false; cu.wasSmall = true; cu.sla.target = g.sla; st.stats.upsells = (st.stats.upsells || 0) + 1; say(st, `${cu.name} signed a full contract: +$${g.bonus.toLocaleString()}. Add capacity within ${GROW_GRACE} s.`, 'good'); }
     else say(st, `${cu.name} grew: +$${g.bonus}. Add capacity within ${GROW_GRACE} s.`, 'good');
@@ -1370,8 +1372,78 @@ const root = {};
     const t = { id: sid(st, 'Q'), text, to: String(to || '').slice(0, 24), by: String(by || '').slice(0, 24), rack: r ? r.id : null, site: r ? r.site : null, at: st.t, done: false };
     st.tasks.push(t); say(st, `${t.by || 'Someone'} asked ${t.to || 'the crew'}: ${text}${r ? ' (rack ' + r.label + ')' : ''}`, 'warn'); st.events.push({ type: 'task', id: t.id, to: t.to }); return t;
   }
-  function doneTask(st, tid, who) { const t = (st.tasks || []).find(x => x.id === tid && !x.done); if (!t) return false; t.done = true; t.doneAt = st.t; t.doneBy = String(who || '').slice(0, 24); st.xp += 15; say(st, `${t.doneBy || 'Someone'} finished: ${t.text}`, 'good'); return true; }
+  function doneTask(st, tid, who) { const t = (st.tasks || []).find(x => x.id === tid && !x.done); if (!t) return false; t.done = true; t.doneAt = st.t; t.doneBy = String(who || '').slice(0, 24); st.xp += 15; st.stats.tasksDone = (st.stats.tasksDone || 0) + 1; crewXp(st, t.doneBy, 15); say(st, `${t.doneBy || 'Someone'} finished: ${t.text}`, 'good'); return true; }
   function dropTask(st, tid) { const n = (st.tasks || []).length; st.tasks = (st.tasks || []).filter(t => t.id !== tid); return st.tasks.length < n; }
+
+
+  // ---- crew goals: three shared goals at a time and one bigger weekly challenge; everyone works on them together ----
+  const WEEK = 7 * DAY, GOAL_LIFE = DAY;
+  const GOAL_DEFS = {
+    sign:   { text: n => `Sign ${n} new customer${n > 1 ? 's' : ''}`, of: st => st.stats.signed || 0, n: [1, 2, 3], delta: true },
+    repair: { text: n => `Repair ${n} broken device${n > 1 ? 's' : ''}`, of: st => st.stats.repairs || 0, n: [2, 4, 8], delta: true },
+    earn:   { text: n => `Earn $${n.toLocaleString()} from contracts`, of: st => Math.floor(st.ledger.contracts || 0), n: [3000, 12000, 40000], delta: true },
+    jobs:   { text: n => `Finish ${n} crew job${n > 1 ? 's' : ''}`, of: st => st.stats.tasksDone || 0, n: [2, 3, 5], delta: true },
+    grow:   { text: n => `Accept ${n} customer growth offer${n > 1 ? 's' : ''}`, of: st => st.stats.grows || 0, n: [1, 2, 3], delta: true },
+    racks:  { text: n => `Have ${n} racks online`, of: st => st.racks.filter(r => !rackStatus(st, r)).length, n: [2, 5, 10] },
+    happy:  { text: n => `Keep every customer at full service for ${Math.round(n / 60)} min in a row`, of: st => st.fullFor || 0, n: [180, 300, 480] },
+    drill:  { text: n => `Pass ${n} emergency drill${n > 1 ? 's' : ''}`, of: st => st.stats.drills || 0, n: [1, 1, 2], delta: true },
+  };
+  const GOAL_IDS = Object.keys(GOAL_DEFS);
+  const goalTier = st => st.level >= 7 ? 2 : st.level >= 3 ? 1 : 0;
+  function mkGoal(st, gid, mult) { const D = GOAL_DEFS[gid], n = Math.round(D.n[goalTier(st)] * (mult || 1)); return { id: gid, n, base: D.delta ? D.of(st) : 0, done: false }; }
+  const goalNow = (st, g) => Math.max(0, Math.min(g.n, GOAL_DEFS[g.id].of(st) - g.base));
+  const goalText = g => GOAL_DEFS[g.id].text(g.n);
+  const goalPay = (st, weekly) => ({ money: (weekly ? 6000 : 800) * (1 + goalTier(st) * 1.5), xp: weekly ? 600 : 120 });
+  function newGoals(st) { const k = (st.goalN = (st.goalN || 0) + 1), pick = [0, 1, 2].map(i => GOAL_IDS[(k * 3 + i * 3 + (i ? k : 0)) % GOAL_IDS.length]).filter((x, i, a) => a.indexOf(x) === i);
+    st.goals = { set: k, until: st.t + GOAL_LIFE, items: pick.map(gid => mkGoal(st, gid)) }; }
+  function tickGoals(st) {
+    st.fullFor = st.customers.length && st.customers.every(c => c.apps.every(a => a.ok)) ? (st.fullFor || 0) + 1 : 0;
+    if (!st.goals || st.t >= st.goals.until || st.goals.items.every(g => g.done)) { if (st.goals && st.goals.items.every(g => g.done)) { const P = goalPay(st); st.money += P.money; st.xp += P.xp; say(st, `All three crew goals done: bonus +$${P.money.toLocaleString()}`, 'good'); } newGoals(st); }
+    st.goals.items.forEach(g => { if (g.done || goalNow(st, g) < g.n) return; g.done = true; const P = goalPay(st); st.money += P.money; st.xp += P.xp; st.stats.goals = (st.stats.goals || 0) + 1; say(st, `Crew goal done: ${goalText(g)} · +$${P.money.toLocaleString()}`, 'good'); st.events.push({ type: 'goal' }); });
+    const wk = Math.floor(st.t / WEEK);
+    if (!st.weekly || st.weekly.week !== wk) { if (st.weekly && !st.weekly.done) say(st, `Weekly challenge missed: ${goalText(st.weekly)}`); const gid = ['earn', 'happy', 'racks', 'sign', 'repair'][wk % 5]; st.weekly = Object.assign(mkGoal(st, gid, gid === 'happy' ? 2 : 3), { week: wk, ends: (wk + 1) * WEEK }); say(st, `New weekly challenge: ${goalText(st.weekly)}`, 'good'); }
+    const W = st.weekly; if (!W.done && goalNow(st, W) >= W.n) { W.done = true; const P = goalPay(st, true); st.money += P.money; st.xp += P.xp; st.stats.weeklies = (st.stats.weeklies || 0) + 1; say(st, `Weekly challenge won: ${goalText(W)} · +$${P.money.toLocaleString()}`, 'good'); st.events.push({ type: 'goal', weekly: true }); }
+  }
+
+  // ---- emergency drills: a timed practice emergency at one site. Tap boxes trip and servers lock up; the crew clears them. SLAs are paused meanwhile. ----
+  const DRILL_SECS = 180, DRILL_EVERY = DAY, DRILL_MEDAL = [[60, 'gold', 3], [120, 'silver', 2], [DRILL_SECS, 'bronze', 1]];
+  function drillReady(st, site) { return !st.drill && st.t >= (st.drillNext || 0) && st.racks.some(r => r.site === site && !rackStatus(st, r)); }
+  function startDrill(st, site, names) {
+    if (!drillReady(st, site)) return null; const items = [], who = (Array.isArray(names) ? names : []).map(x => String(x).slice(0, 24)).filter(Boolean).slice(0, 8);
+    const racks = st.racks.filter(r => r.site === site && !rackStatus(st, r));
+    racks.slice(0, 4).forEach((r, i) => { const k = ['A', 'B'].find(q => r.taps && r.taps[q] && !r.taps[q].trip && r.feeds[q === 'B' ? 1 : 0]); if (k && i % 2 === 0) { r.taps[k].trip = true; items.push({ kind: 'tap', rack: r.id, side: k, text: `Reset tap box ${k} on rack ${r.label}` }); } });
+    racks.forEach(r => r.bays.forEach((d, i) => { if (items.length < 6 && d && d.links && !d.broken && !d.hung && d.setup !== false && !(d.buildLeft > 0) && (i + r.slot) % 3 === 0) { d.hung = true; items.push({ kind: 'hung', rack: r.id, dev: d.id, text: `Reboot the ${cat(d.model).name} in rack ${r.label} U${i + 1}` }); } }));
+    if (!items.length) return null;
+    items.forEach((it, i) => { it.to = who.length ? who[i % who.length] : ''; });
+    st.drill = { site, start: st.t, ends: st.t + DRILL_SECS, items }; st.drillNext = st.t + DRILL_EVERY;
+    say(st, `EMERGENCY DRILL at ${siteLabel(site)}: ${items.length} things to fix in ${DRILL_SECS / 60} minutes. Customer SLAs are paused.`, 'warn'); st.events.push({ type: 'drill', site }); return st.drill;
+  }
+  const drillDone = (st, it) => { const r = rack(st, it.rack); if (!r) return true; if (it.kind === 'tap') return !(r.taps && r.taps[it.side] && r.taps[it.side].trip); const d = device(st, it.dev); return !d || !d.hung; };
+  function tickDrill(st) {
+    const D = st.drill; if (!D) return; D.items.forEach(it => { if (!it.done && drillDone(st, it)) { it.done = true; it.at = st.t - D.start; } });
+    const all = D.items.every(it => it.done), over = st.t >= D.ends; if (!all && !over) return;
+    if (all) { const secs = st.t - D.start, [, medal, mult] = DRILL_MEDAL.find(m => secs <= m[0]) || DRILL_MEDAL[2], pay = 500 * mult * (1 + goalTier(st));
+      st.money += pay; st.xp += 150 * mult; st.rep = Math.min(100, st.rep + mult); st.stats.drills = (st.stats.drills || 0) + 1; st.lastDrill = { medal, secs, pay, at: st.t };
+      D.items.forEach(it => it.to && crewXp(st, it.to, 20)); say(st, `Drill passed in ${secs} s: ${medal} medal, +$${pay.toLocaleString()}`, 'good'); }
+    else { D.items.forEach(it => { if (it.done) return; const r = rack(st, it.rack); if (!r) return; if (it.kind === 'tap') { if (r.taps && r.taps[it.side]) r.taps[it.side].trip = false; } else { const d = device(st, it.dev); if (d) d.hung = false; } });
+      st.lastDrill = { medal: 'none', secs: DRILL_SECS, pay: 0, at: st.t }; say(st, 'Drill failed: time ran out. Everything was put back. Try again tomorrow.', 'warn'); }
+    st.events.push({ type: 'drillEnd', ok: all }); delete st.drill;
+  }
+
+  // ---- crew perks: every player earns their own XP by doing things, and picks perks that help the whole company ----
+  const PERKS = {
+    hands:    { name: 'Fast hands', desc: 'New servers set up 40% faster.' },
+    deal:     { name: 'Negotiator', desc: 'Every contract pays 3% more.' },
+    scrounge: { name: 'Scrounger', desc: 'Used gear sells for about 18% more.' },
+    power:    { name: 'Power saver', desc: 'The power bill is 5% lower.' },
+    mentor:   { name: 'Mentor', desc: 'Technicians level up 50% faster.' },
+  };
+  const PERK_XP = [150, 500, 1200], crewKey = n => String(n || '').slice(0, 24);
+  function crewOf(st, name) { const k = crewKey(name); if (!k) return null; st.crew = st.crew || {}; return st.crew[k] || (st.crew[k] = { xp: 0, perks: [] }); }
+  function crewXp(st, name, n) { const c = crewOf(st, name); if (!c) return 0; const was = perkSlots(c); c.xp += n; if (perkSlots(c) > was) { say(st, `${crewKey(name)} earned a perk pick (tablet, Company, Crew)`, 'good'); st.events.push({ type: 'perk', to: crewKey(name) }); } return c.xp; }
+  const perkSlots = c => PERK_XP.filter(x => c.xp >= x).length;
+  function pickPerk(st, name, pid) { const c = crewOf(st, name); if (!c || !PERKS[pid] || c.perks.includes(pid) || c.perks.length >= perkSlots(c)) return false; c.perks.push(pid); say(st, `${crewKey(name)} picked the perk ${PERKS[pid].name}: ${PERKS[pid].desc}`, 'good'); return true; }
+  function perkOn(st, pid) { const C = st.crew; if (!C) return false; for (const k in C) if (C[k].perks.includes(pid)) return true; return false; }
 
 
   function migrate(st) {
@@ -1424,7 +1496,8 @@ const root = {};
     spareKey, spareCount, shelfRoom, onOrder, buyShelf, orderPart, stockOrder, fitPart, spareValue, sellSpare, copySetup, orderFit, runJobs, doJob, cancelJobs,
     buyTransformer, setBreaker, runInfo, runPrice, buyRun, buyAts, throwLever, resetSide, busLen, busPrice, buyBusway, tapFor, tapRack, untapRack, resetTap, setLabel,
     pipeLen, pipePrice, buyPipe, serviceGear, fuelPrice, orderFuel,
-    TECH_SKILLS, TECH_RETRAIN, TECH_MAX, TECH_MAX_LVL, TECH_SALARY, team, assignTech, trainTech, fireTech, techSecs, tickGrowth, answerGrowth, GROW_AFTER, GROW_GRACE, moveToRack, saveTemplate, dropTemplate, templateCost, applyTemplate, addTask, doneTask, dropTask };
+    TECH_SKILLS, TECH_RETRAIN, TECH_MAX, TECH_MAX_LVL, TECH_SALARY, team, assignTech, trainTech, fireTech, techSecs, tickGrowth, answerGrowth, GROW_AFTER, GROW_GRACE, moveToRack, saveTemplate, dropTemplate, templateCost, applyTemplate, addTask, doneTask, dropTask,
+    GOAL_DEFS, goalNow, goalText, goalPay, tickGoals, WEEK, DRILL_SECS, drillReady, startDrill, tickDrill, PERKS, PERK_XP, crewOf, crewXp, perkSlots, pickPerk, perkOn };
 }
 export const HS = root.HS;
 export default HS;

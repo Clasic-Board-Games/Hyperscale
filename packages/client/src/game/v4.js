@@ -241,7 +241,7 @@ export function installV4(C) {
 
   // ---------------------------------------------------------------- the yard
   let yardG = null, yardSig = '', yardLights = [];
-  function yardSigOf() { const st = S(), Sx = st.sites[C.curSite()]; return C.curSite() + JSON.stringify(['A', 'B'].map(k => { const d = Sx.pw[k]; return [d.tx, d.ats, d.pos, d.run, d.trip, d.bk]; })) + Math.round((Sx.tank || 0) * 5) + (Sx.truck ? 'T' : '') + st.infra.filter(x => x.site === C.curSite() && outdoor(x)).map(x => x.id).join() + (Sx.gear.mgmtcore ? 'm' : '') + (st.orders || []).filter(o => o.site === C.curSite() && st.t >= o.readyAt).map(o => o.id).join() + st.shelves; }
+  function yardSigOf() { const st = S(), Sx = st.sites[C.curSite()]; return C.curSite() + benchSig(st) + HSx.spareCount(st) + JSON.stringify(['A', 'B'].map(k => { const d = Sx.pw[k]; return [d.tx, d.ats, d.pos, d.run, d.trip, d.bk]; })) + Math.round((Sx.tank || 0) * 5) + (Sx.truck ? 'T' : '') + st.infra.filter(x => x.site === C.curSite() && outdoor(x)).map(x => x.id).join() + (Sx.gear.mgmtcore ? 'm' : '') + (st.orders || []).filter(o => o.site === C.curSite() && st.t >= o.readyAt).map(o => o.id).join() + st.shelves; }
   function line(pts, r, mat, parent) { for (let i = 1; i < pts.length; i++) { const a = new THREE.Vector3(...pts[i - 1]), b = new THREE.Vector3(...pts[i]), L = a.distanceTo(b); if (L < 0.001) continue; const m = new THREE.Mesh(G.cyl, mat); m.scale.set(r, L, r); m.position.copy(a).add(b).multiplyScalar(0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize()); m.userData.skip = true; parent.add(m); const j = new THREE.Mesh(G.sph, mat); j.scale.setScalar(r); j.position.copy(b); j.userData.skip = true; parent.add(j); } }
   function buildYard() {
     const st = S(), site = C.curSite(), Sx = st.sites[site], z0 = YARD_Z0[site], z1 = 12, zc = (z0 + z1) / 2, zl = z1 - z0, xw = X0 - YARD_X0, xc = (X0 + YARD_X0) / 2;
@@ -279,22 +279,26 @@ export function installV4(C) {
     // management core at the NOC wall, the spares bench by the dock, delivered parts totes
     if (Sx.gear.mgmtcore) { const q = new THREE.Group(); q.position.copy(MGMTPOS); C.box(0.62, 1.1, 0.5, C.M.frame, 0, 0.55, 0, q).userData.skip = true; const sw2 = baked('sw:mgmt1', () => netSwitch('mgmt1', { cables: false, usedList: [], uplinks: [] })); sw2.position.set(0, 0.8, 0.26); q.add(sw2); const sw3 = baked('sw:mgmt1', () => netSwitch('mgmt1', { cables: false, usedList: [], uplinks: [] })); sw3.position.set(0, 0.7, 0.26); q.add(sw3);
       C.box(0.5, 0.03, 0.01, C.led('#9b5cf0'), 0, 1.0, 0.255, q).userData.skip = true; const lb = C.label('MANAGEMENT CORE', '#cdb6ff', 380, 64, 26); lb.position.set(0, 1.45, 0); lb.scale.set(1.0, 0.17, 1); q.add(lb); g.add(q); addHit(g, 0.62, 1.1, 0.5, MGMTPOS.x, 0.55, MGMTPOS.z, { kind: 'mgmtcore' }); }
-    { const b = baked('bench', () => SITE.partsBench()); b.position.copy(BENCHPOS); b.rotation.y = Math.PI; g.add(b); box3.setFromObject(b); box3.getSize(size3); addHit(g, size3.x, Math.min(2.1, size3.y), size3.z, BENCHPOS.x, Math.min(2.1, size3.y) / 2, BENCHPOS.z, { kind: 'bench' }); benchHalf = [size3.x / 2, size3.z / 2];
-      const lb = C.label(`SPARES · ${HSx.spareCount(st)}/${st.shelves * HSx.SHELF_PARTS}`, '#c9d2dc', 380, 64, 26); lb.position.set(BENCHPOS.x, 2.45, BENCHPOS.z - 0.2); lb.scale.set(1.2, 0.2, 1); g.add(lb); }
+    { const stock = benchStock(st), b = baked('bench:' + benchSig(st), () => SITE.partsBench({ shelves: st.shelves || 0, stock, tote: false })); b.position.copy(BENCHPOS); b.rotation.y = Math.PI; g.add(b); box3.setFromObject(b); box3.getSize(size3); box3.getCenter(ctr3);
+      addHit(g, size3.x, Math.min(2.1, size3.y), size3.z, ctr3.x, Math.min(2.1, size3.y) / 2, ctr3.z, { kind: 'bench' }); benchBox = [ctr3.x, ctr3.z, size3.x / 2, size3.z / 2];
+      const lb = C.label(`SPARES · ${HSx.spareCount(st)}/${(st.shelves || 0) * HSx.SHELF_PARTS}`, '#c9d2dc', 380, 64, 26); lb.position.set(ctr3.x, 2.45, BENCHPOS.z - 0.2); lb.scale.set(1.2, 0.2, 1); g.add(lb); }
     (st.orders || []).filter(o => o.site === site && st.t >= o.readyAt).forEach((o, i) => { const q = new THREE.Group(); q.position.set(TOTEPOS.x + (i % 3) * 0.7, 0, TOTEPOS.z - Math.floor(i / 3) * 0.6); rbox(0.55, 0.32, 0.38, 0.02, paint('#1c6fd0', { roughness: 0.5 }), 0, 0.16, 0, q); rbox(0.57, 0.04, 0.4, 0.01, paint('#f2c230', { roughness: 0.5 }), 0, 0.33, 0, q); q.traverse(m => { m.userData.skip = true; });
       const lb = C.label(`${o.n} x ${HSx.PARTS[o.slot][o.tier].n}`.toUpperCase().slice(0, 26), '#ffd36a', 380, 64, 26); lb.position.set(0, 0.62, 0); lb.scale.set(0.9, 0.15, 1); q.add(lb); g.add(q); addHit(g, 0.57, 0.36, 0.4, q.position.x, 0.18, q.position.z, { kind: 'tote', id: o.id }); });
     // yard lights on poles
     [[X0 - 4, zc + 3], [X0 - 10, zc - 1]].forEach(([x, z]) => { C.box(0.08, 4.2, 0.08, postMat, x, 2.1, z, g).userData.skip = true; C.box(0.5, 0.06, 0.2, C.led('#fff3d6'), x, 4.2, z, g).userData.skip = true; const l = new THREE.PointLight('#fff1d0', 26, 20, 1.6); l.position.set(x, 4.0, z); scene.add(l); yardLights.push(l); });
     scene.add(g); if (C.gq() >= 1) C.shadowTag(g);
   }
-  let benchHalf = [1.6, 0.5];
+  let benchBox = [BENCHPOS.x, BENCHPOS.z, 1.6, 0.5]; const ctr3 = new THREE.Vector3();
+  // what is on the shelves right now: one bin per part in stock, biggest stock first
+  function benchStock(st) { return Object.keys(st.spares || {}).filter(k => st.spares[k] > 0).map(k => { const [sl, t] = k.split(':'), P = (HSx.PARTS[sl] || [])[+t]; return P ? [sl, P.n.replace(' network card', ' card').replace('Counter-rotating', 'Twin'), st.spares[k]] : null; }).filter(Boolean).sort((a, b) => b[2] - a[2] || (a[1] < b[1] ? -1 : 1)); }
+  const benchSig = st => (st.shelves || 0) + '|' + benchStock(st).map(x => x[1] + Math.min(4, x[2])).join();
   function syncYard() { if (!yardG || yardSig !== yardSigOf()) buildYard(); }
   /** Things you cannot walk through, beyond the racks: [x, z, halfX, halfZ]. */
   function solids() {
     const st = S(), site = C.curSite(), Sx = st.sites[site], out = [];
     st.infra.filter(x => x.site === site).forEach(x => { const p = infraPos(x), w = world.infra[x.id], h = (w && w.half) || [0.6, 1.2]; out.push([p.x, p.z, h[0], h[1]]); });
     ['A', 'B'].forEach(k => { if (Sx.pw[k].tx >= 0) out.push([TXPOS[k].x, TXPOS[k].z, 1.0, 1.0]); if (Sx.pw[k].tx >= 0 || k === 'A') out.push([SWGPOS[k].x, SWGPOS[k].z, 0.5, 1.2]); });
-    out.push([TANKPOS.x, TANKPOS.z, 1.4, 0.9], [BENCHPOS.x, BENCHPOS.z, benchHalf[0], benchHalf[1]]); if (Sx.gear.mgmtcore) out.push([MGMTPOS.x, MGMTPOS.z, 0.32, 0.26]);
+    out.push([TANKPOS.x, TANKPOS.z, 1.4, 0.9], benchBox); if (Sx.gear.mgmtcore) out.push([MGMTPOS.x, MGMTPOS.z, 0.32, 0.26]);
     return out;
   }
   /** Keeps a position inside the building or the fenced yard, with the doorway between them. */

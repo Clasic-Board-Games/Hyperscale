@@ -262,6 +262,10 @@ export class CareerRoom extends Room {
     const args = Array.isArray(m.args) ? m.args.slice(0, 8) : [];
     if (JSON.stringify(args).length > 4000) return client.send('error', 'Action too large');
     if (op === 'claimTicket') args[1] = args[1] ? seat.name : null;
+    // the server, not the client, says who did it
+    if (op === 'pickPerk') args[0] = seat.name;
+    if (op === 'doneTask') args[1] = seat.name;
+    if (op === 'addTask') args[2] = seat.name;
     const price = num(m.approval?.price, 0, 1e12);
     if (this.save.settings.spendCap && price > FINANCE_LIMIT && seat.role !== 'Finance') {
       const fin = this.seats.find(s => s.role === 'Finance' && s.connected && s.id !== seat.id);
@@ -276,7 +280,7 @@ export class CareerRoom extends Room {
   }
 
   private run(op: string, args: unknown[], seat: Seat) {
-    try { (HS as any)[op](this.st, ...args); }
+    try { const r = (HS as any)[op](this.st, ...args); if (r && op !== 'pickPerk') (HS as any).crewXp(this.st, seat.name, 2); }
     catch (err) { console.warn(`[career ${this.roomId}] ${op} by ${seat.name} failed`, err); }
     this.soon();
   }

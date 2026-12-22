@@ -603,3 +603,48 @@ describe('game improvements: staff, growth, moving, templates, tasks', () => {
     expect(HS.addTask(st, '  ', 'Ava', 'Cade')).toBe(null);
   });
 });
+
+describe('crew add-ons: goals, drills, perks', () => {
+  it('gives the crew three goals and a weekly challenge and pays when one is met', () => {
+    const { st } = wiredGarage();
+    run(st, 2);
+    expect(st.goals.items.length).toBeGreaterThanOrEqual(2);
+    expect(st.weekly.n).toBeGreaterThan(0);
+    const g = st.goals.items[0], m0 = st.money;
+    g.n = 0; HS.tickGoals(st);
+    expect(g.done).toBe(true);
+    expect(st.money).toBeGreaterThan(m0);
+    st.goals.items.forEach(x => { x.done = true; }); const set = st.goals.set; HS.tickGoals(st);
+    expect(st.goals.set).toBe(set + 1);                        // a fresh set arrives when all are done
+    expect(HS.goalText(st.weekly)).toMatch(/\w/);
+  });
+
+  it('runs an emergency drill: things break on purpose, the crew fixes them, SLAs are paused', () => {
+    const { st, r } = wiredGarage();
+    const d = HS.startDrill(st, 'garage', ['Ava', 'Ben']);
+    expect(d.items.length).toBeGreaterThan(0);
+    expect(d.items[0].to).toBe('Ava');
+    expect(HS.startDrill(st, 'garage', [])).toBe(null);         // one at a time
+    d.items.forEach(it => it.kind === 'tap' ? HS.resetTap(st, it.rack, it.side) : HS.serverOp(st, it.dev, 'reboot'));
+    run(st, 2);
+    expect(st.drill).toBeUndefined();
+    expect(st.lastDrill.medal).toBe('gold');
+    expect(st.stats.drills).toBe(1);
+    expect(HS.drillReady(st, 'garage')).toBe(false);            // next one tomorrow
+    st.drillNext = 0; const d2 = HS.startDrill(st, 'garage', []); run(st, HS.DRILL_SECS + 2);
+    expect(st.lastDrill.medal).toBe('none');
+    expect(r.bays.filter(Boolean).some(x => x.hung)).toBe(false);   // a failed drill puts everything back
+    expect(d2.items.length).toBeGreaterThan(0);
+  });
+
+  it('lets each player earn XP and pick perks that help the whole company', () => {
+    const { st, r } = wiredGarage();
+    expect(HS.pickPerk(st, 'Ava', 'hands')).toBe(false);        // no XP yet
+    HS.crewXp(st, 'Ava', HS.PERK_XP[0]);
+    expect(HS.pickPerk(st, 'Ava', 'hands')).toBe(true);
+    expect(HS.pickPerk(st, 'Ava', 'deal')).toBe(false);         // one pick so far
+    expect(HS.perkOn(st, 'hands')).toBe(true);
+    st.money = 1e6; const d = HS.installServer(st, r.id, 'web1'); HS.serverOp(st, d.id, 'setup');
+    expect(d.buildLeft).toBeLessThan(HS.SETUP_SECS);
+  });
+});

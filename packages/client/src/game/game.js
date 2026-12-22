@@ -775,6 +775,23 @@ function tasksTab() {
   <div class="card"><h3>New job</h3><div class="row"><input id="tkText" maxlength="60" placeholder="What needs doing?" style="flex:1;min-width:160px"><select id="tkTo" aria-label="Who"><option value="">Anyone</option>${seats.filter(x => x.id !== me.id).map(x => `<option>${esc(x.name)}</option>`).join('')}</select><button class="pri" data-tasknew>Ask</button></div></div>
   <h3 style="margin-top:12px">Open jobs (${open.length})</h3>${open.map(taskRow).join('') || '<p class="sub">Nothing open.</p>'}`;
 }
+// ---------- crew goals, weekly challenge, emergency drills, perks ----------
+const fmtSecs = n => Math.floor(n / 60) + ':' + String(Math.max(0, Math.floor(n % 60))).padStart(2, '0');
+function goalRow(g, weekly) { const now = HSx.goalNow(st, g), P = HSx.goalPay(st, weekly), secs = g.id === 'happy';
+  return `<div style="margin:8px 0"><div class="row" style="justify-content:space-between"><b>${g.done ? '✓ ' : ''}${esc(HSx.goalText(g))}</b><span class="tag ${g.done ? 'ok' : ''}">${g.done ? 'Done' : money(P.money) + ' · ' + P.xp + ' XP'}</span></div>${bar(now, g.n, g.done ? '#2fe08a' : 'var(--cy)')}<span style="color:var(--mut);font-size:12px">${secs ? fmtSecs(now) + ' of ' + fmtSecs(g.n) : now.toLocaleString() + ' of ' + g.n.toLocaleString()}</span></div>`; }
+function goalsCard() { const G = st.goals, W = st.weekly; if (!G) return '';
+  return `<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Crew goals</h3><span style="color:var(--mut);font-size:12px">new set in ${Math.ceil(Math.max(0, G.until - st.t) / 60)} min · finish all three for a bonus</span></div>${G.items.map(g => goalRow(g)).join('')}</div>
+  ${W ? `<div class="card" style="margin-top:10px;border-color:#ffb02088"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Weekly challenge</h3><span style="color:var(--mut);font-size:12px">${W.done ? 'won' : 'ends in ' + Math.ceil(Math.max(0, W.ends - st.t) / HSx.DAY * 10) / 10 + ' game days'}</span></div>${goalRow(W, true)}</div>` : ''}`; }
+function drillCard() { const D = st.drill, L = st.lastDrill, ready = HSx.drillReady(st, curSite), wait = Math.max(0, (st.drillNext || 0) - st.t);
+  if (D) return `<div class="card" style="border-color:#ff5767"><h3>Drill running at ${esc(siteName(D.site))} · ${fmtSecs(D.ends - st.t)} left</h3>${D.items.map(it => `<div class="row" style="margin:4px 0"><span class="tag ${it.done ? 'ok' : 'no'}">${it.done ? 'Fixed' : 'Open'}</span><span style="flex:1">${esc(it.text)}</span>${it.to ? `<span style="color:var(--mut);font-size:12px">${esc(it.to)}</span>` : ''}</div>`).join('')}<p class="sub" style="margin-top:6px">Reset a tripped tap box on the rack's Power screen. Reboot a locked server on the rack screen or with Remote tools.</p></div>`;
+  return `<div class="card"><h3>Emergency drill</h3><p>A timed practice emergency at ${esc(siteName(curSite))}. Tap boxes trip and servers lock up, and every crew member gets jobs to clear. Customer SLAs are paused while it runs. Under 1 minute is gold, 2 minutes silver, 3 minutes bronze. One drill per game day.</p>
+    ${L ? `<p>Last drill: ${L.medal === 'none' ? red('failed') : grn(L.medal + ' medal') + ' in ' + L.secs + ' s · ' + money(L.pay)} · ${st.stats.drills || 0} passed so far</p>` : ''}
+    <button class="pri" data-drill ${ready ? '' : 'disabled'}>${ready ? 'Start a drill now' : wait ? 'Next drill in ' + Math.ceil(wait / 60) + ' min' : 'Needs a rack that is online here'}</button></div>`; }
+function goalsTab() { return `<p class="sub">Goals are shared by the whole crew: anyone's work counts. Rewards go to the company.</p><div class="grid" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)"><div>${goalsCard()}</div><div>${drillCard()}</div></div>`; }
+function perksCard() { const c = (st.crew || {})[me.name] || { xp: 0, perks: [] }, slots = HSx.perkSlots(c), next = HSx.PERK_XP.find(x => c.xp < x), free = slots - c.perks.length;
+  const mine = Object.keys(HSx.PERKS).map(k => { const P = HSx.PERKS[k], have = c.perks.includes(k), who = Object.keys(st.crew || {}).filter(n => st.crew[n].perks.includes(k));
+    return `<div class="row" style="margin:5px 0"><span style="flex:1"><b>${esc(P.name)}</b> <span style="color:var(--mut);font-size:12px">${esc(P.desc)}${who.length ? ' · active (' + who.map(esc).join(', ') + ')' : ''}</span></span>${have ? '<span class="tag ok">Yours</span>' : who.length ? '<span class="tag ok">Active</span>' : `<button data-perk="${k}" ${free > 0 ? '' : 'disabled'} ${sbtn}>Pick</button>`}</div>`; }).join('');
+  return `<h3 style="margin-top:12px">Your perks</h3><div class="card"><p>You have ${Math.floor(c.xp)} personal XP${next ? ` · next perk pick at ${next}` : ' · all picks earned'}${free > 0 ? ' · ' + grn(free + ' pick' + (free > 1 ? 's' : '') + ' to use') : ''}. You earn it by doing things: building, cabling, fixing, finishing crew jobs and drills. A perk helps the whole company, so a bigger crew can hold more of them.</p>${mine}</div>`; }
 // ---------- staff ----------
 function staffTab() {
   const T = HSx.team(st), sites = HSx.SITES.filter(si => st.sites[si.id].open), sk = HSx.TECH_SKILLS;
@@ -824,8 +841,8 @@ function coreHTML(cid) { const c = st.cores.find(c => c.id === cid); const ups =
 
 let tabletTab = 'home', shopCat = 'unlocks';
 // The tablet is six sections down the left; each holds up to three short pages (the old tabs).
-const TB_SECTIONS = [['home', 'Home', ['home']], ['customers', 'Customers', ['customers', 'small', 'rfp']], ['ops', 'Operations', ['pager', 'tasks', 'remote', 'agent']], ['site', 'Site', ['network', 'power', 'cooling', 'sites']], ['store', 'Store', ['shop', 'market', 'parts']], ['company', 'Company', ['ledger', 'staff', 'crew']]];
-const TB_PAGES = { home: 'Do next', customers: 'Signed', small: 'Small jobs', rfp: 'Bid board', pager: 'Pager', tasks: 'Crew jobs', staff: 'Technicians', remote: 'Remote tools', agent: 'Agent Ops', network: 'Network', power: 'Power', cooling: 'Cooling and gear', sites: 'Sites and travel', shop: 'Buy new', market: 'Used gear', parts: 'Spare parts', ledger: 'Ledger', crew: 'Crew and trophies' };
+const TB_SECTIONS = [['home', 'Home', ['home']], ['customers', 'Customers', ['customers', 'small', 'rfp']], ['ops', 'Operations', ['pager', 'tasks', 'goals', 'remote', 'agent']], ['site', 'Site', ['network', 'power', 'cooling', 'sites']], ['store', 'Store', ['shop', 'market', 'parts']], ['company', 'Company', ['ledger', 'staff', 'crew']]];
+const TB_PAGES = { home: 'Do next', customers: 'Signed', small: 'Small jobs', rfp: 'Bid board', pager: 'Pager', tasks: 'Crew jobs', goals: 'Goals and drills', staff: 'Technicians', remote: 'Remote tools', agent: 'Agent Ops', network: 'Network', power: 'Power', cooling: 'Cooling and gear', sites: 'Sites and travel', shop: 'Buy new', market: 'Used gear', parts: 'Spare parts', ledger: 'Ledger', crew: 'Crew and trophies' };
 const tbLast = {};
 const growAmt = (cu, g) => (cu.apps[g.app].type === 'S' ? g.add + ' TB' : g.add.toLocaleString() + ' IOPS');
 function growCard(cu) { const g = cu.grow, a = cu.apps[g.app], left = Math.max(0, g.expires - st.t);
@@ -837,6 +854,8 @@ function homeItems() {
   (st.tickets || []).filter(t => !t.closed).sort((a, b) => a.due - b.due).slice(0, 4).forEach(t => { const left = t.due - st.t;
     add(0, 'no', left < 0 ? 'Late' : 'Now', esc(t.label), `${esc(siteName(t.site))} · ${left < 0 ? 'overdue ' + Math.ceil(-left / 60) + ' min' : 'respond within ' + Math.ceil(left / 60) + ' min'}${t.claimedBy ? ' · ' + esc(t.claimedBy) + ' is on it' : ''}`,
       t.site !== curSite ? `<button class="pri" data-drive="${t.site}">Drive there</button>` : t.claimedBy === me.name ? '<button data-tab="pager">Open pager</button>' : `<button class="pri" data-claim="${t.id}:1">I'm on it</button>`); });
+  if (st.drill) add(0, 'no', 'Drill', `Emergency drill at ${esc(siteName(st.drill.site))}: ${st.drill.items.filter(it => !it.done).length} left`, `${fmtSecs(st.drill.ends - st.t)} on the clock.`, '<button class="pri" data-tab="goals">Open the drill</button>');
+  { const c = (st.crew || {})[me.name]; if (c && HSx.perkSlots(c) > c.perks.length) add(2, 'ok', 'Perk', 'You earned a perk pick', 'Choose a perk that helps the whole company.', '<button class="pri" data-tab="crew">Pick a perk</button>'); }
   (st.tasks || []).filter(taskMine).slice(0, 3).forEach(t => { const r = t.rack && HSx.rack(st, t.rack); add(1, 'op', 'Job', esc(t.text), `${r ? 'Rack ' + esc(r.label) + ' · ' : ''}${esc(t.by || 'A crewmate')} asked ${t.to ? 'you' : 'anyone'}.`, `<button class="pri" data-taskdone="${t.id}">Done</button>`); });
   st.customers.filter(cu => cu.grow).forEach(cu => add(1, 'ok', 'Grow', cu.grow.kind === 'contract' ? `${esc(cu.name)} offers a full contract` : `${esc(cu.name)} wants to grow`, `${growAmt(cu, cu.grow)} more for better pay. The offer ends in ${Math.ceil(Math.max(0, cu.grow.expires - st.t) / 60)} min.`, `<button class="pri" data-grow="${cu.id}:1">Accept</button><button data-tab="customers">Details</button>`));
   if (!st.racks.length) add(1, 'op', 'Start', 'Place your first rack', 'Close the tablet, look at a glowing floor slot and press E.', '');
@@ -863,6 +882,7 @@ function homeTab() {
   return `<div class="row" style="margin-bottom:12px;align-items:stretch">${stat('Income', money(inc) + '/min', st.customers.length + ' customer' + (st.customers.length === 1 ? '' : 's'), '#2fe08a')}${stat('Contracts on track', up.length ? okN + ' of ' + up.length : 'none yet', 'uptime targets')}${stat('Power at ' + esc(siteName(curSite)), (S.load || 0).toFixed(1) + ' kW', S.grid.up ? 'PUE ' + (S.pue || 0).toFixed(2) : 'GRID DOWN', S.grid.up ? '' : '#ff5767')}${stat('Open tickets', String(nT), nT ? 'see the top of the list' : 'all quiet', nT ? '#ff5767' : '')}</div>
     <div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Do next</h3><span style="color:var(--mut);font-size:12px">most urgent first</span></div>
     ${items.map(it => `<div class="donext"><div><span class="tag ${it.tone}">${it.tagTxt}</span> <b>${it.title}</b><br><span style="color:var(--mut);font-size:13px">${it.sub}</span></div><div class="row">${it.btn}</div></div>`).join('') || '<p style="margin:10px 0 0">Nothing needs you right now. Good time to grow: sign a small job, bid on a contract or order another rack.</p>'}</div>
+    ${st.goals ? `<div class="card" style="margin-top:12px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Crew goals</h3><button data-tab="goals" ${sbtn}>Goals and drills</button></div>${st.goals.items.map(g => `<div class="row" style="margin:5px 0"><span class="tag ${g.done ? 'ok' : ''}">${g.done ? 'Done' : Math.round(HSx.goalNow(st, g) / g.n * 100) + '%'}</span><span style="flex:1">${esc(HSx.goalText(g))}</span></div>`).join('')}${st.weekly ? `<div class="row" style="margin:5px 0"><span class="tag ${st.weekly.done ? 'ok' : 'op'}">${st.weekly.done ? 'Won' : 'Weekly ' + Math.round(HSx.goalNow(st, st.weekly) / st.weekly.n * 100) + '%'}</span><span style="flex:1">${esc(HSx.goalText(st.weekly))}</span></div>` : ''}</div>` : ''}
     <div class="row" style="margin-top:12px"><span style="color:var(--mut);font-size:13px">Shortcuts</span><button data-tab="sites">Travel</button><button data-tab="shop">Store</button><button data-tab="remote">Remote tools</button><button data-tab="power">Power path</button></div>`;
 }
 function tabletHTML(tab) {
@@ -886,6 +906,7 @@ function tabletHTML(tab) {
   else if (tab === 'cooling') body = powerTab();
   else if (tab === 'parts') body = partsTab();
   else if (tab === 'tasks') body = tasksTab();
+  else if (tab === 'goals') body = goalsTab();
   else if (tab === 'staff') body = staffTab();
   else if (tab === 'remote') body = remoteTab();
   else if (tab === 'sites') {
@@ -1252,6 +1273,8 @@ function bindPanel() {
   on('[data-task]', b => act(() => { HSx.addTask(st, b.dataset.task, ($('tkTo') || {}).value || '', me.name, panelArg) ? toast('Job sent to the crew', 'good') : toast('The job list is full', 'warn'); })());
   on('[data-tasknew]', () => act(() => { HSx.addTask(st, ($('tkText') || {}).value, ($('tkTo') || {}).value || '', me.name) || toast('Type what needs doing first', 'warn'); })());
   on('[data-taskdone]', b => act(() => HSx.doneTask(st, b.dataset.taskdone, me.name))());
+  on('[data-drill]', () => act(() => { const names = ((NET.info() || {}).seats || []).filter(x => x.connected !== false).map(x => x.name); HSx.startDrill(st, curSite, names.length ? names : [me.name]) ? SFX.play('klaxon') : toast('A drill cannot start right now', 'warn'); })());
+  on('[data-perk]', b => act(() => HSx.pickPerk(st, me.name, b.dataset.perk) || toast('No perk pick to use yet', 'warn'))());
   on('[data-taskdrop]', b => act(() => HSx.dropTask(st, b.dataset.taskdrop))());
   on('[data-proj]', b => act(() => HSx.startProject(st, b.dataset.proj) || toast('Not enough free GPU IOPS routed to Agent Ops', 'warn'))());
   on('[data-boost]', b => { const pid = b.dataset.boost; closePanel(); mini('Boost launch', ok => { HSx.boostProject(st, pid, ok ? 1 : 0.2); toast(ok ? 'Perfect boost' : 'Weak boost', ok ? 'good' : 'warn'); }); });
@@ -1403,6 +1426,7 @@ function crewTab() {
     <div><h3>Crew (${seats.length} of ${I ? I.max : 8})</h3>${seats.map(s => `<div class="seat" style="margin-bottom:6px"><div class="av" style="background:${s.color}">${esc(s.name[0] || '?')}</div><div style="flex:1"><div style="font-weight:800">${esc(s.name)}${s.host ? ' (host)' : ''}${s.id === me.id ? ' · you' : ''}</div><div style="font-size:12px;color:var(--mut)">${s.connected ? esc(s.role) : 'reconnecting…'}</div></div>
       ${s.id === me.id ? `<select data-role aria-label="Your role">${ROLES.map(r => `<option ${r === s.role ? 'selected' : ''}>${r}</option>`).join('')}</select>` : host && !s.host ? `<button data-kick="${s.id}">Remove</button>` : ''}</div>`).join('')}
       <div class="row" style="margin:8px 0">${NET.bridge.inviteButtonHtml('Invite friends', 'pri')}<span class="sub" style="margin:0">Roles are just labels: everyone can do everything. Finance approves big buys when the spending cap is on.</span></div>
+      ${perksCard()}
       <h3 style="margin-top:12px">Crew chat</h3><div class="card" id="chatBox" style="height:150px;overflow:auto;font-size:13px">${chatLog.slice(-40).map(l => l.sys ? `<div style="color:var(--mut)">${esc(l.text)}</div>` : `<div><b>${esc(l.name)}</b> ${esc(l.text)}</div>`).join('')}</div>
       <form class="row" id="chatForm" style="margin-top:6px"><input id="chatIn" maxlength="300" placeholder="Message the crew" aria-label="Message the crew" style="flex:1;height:38px;border-radius:9px;border:1px solid #33506f;background:#0b1524;color:var(--ink);padding:0 10px"><button class="pri">Send</button></form></div>
     <div><h3>Career settings ${host ? '' : '<span class="tag">host only</span>'}</h3><div class="card">
@@ -1766,6 +1790,8 @@ function onSnap(s) {
     if (e.type === 'log' && e.kind && e.kind !== 'info') { toast(e.msg, e.kind); if (e.kind === 'bad') SFX.play('error', 2); if (/reached level|Level \d+ reached|renewed|went viral/.test(e.msg)) SFX.play('level', 1); }
     else if (e.type === 'task' && (!e.to || e.to === me.name)) SFX.play('task', 0.5);
     else if (e.type === 'grow') SFX.play('cash', 1);
+    else if (e.type === 'goal' || (e.type === 'drillEnd' && e.ok) || (e.type === 'perk' && e.to === me.name)) SFX.play('level', 1);
+    else if (e.type === 'drill') SFX.play('klaxon', 2);
     else if (e.type === 'welcome') toast(e.msg, 'warn');
     else if (e.type === 'page') { toast('📟 ' + e.msg, 'bad'); SFX.play('page', 1); }
     else if (e.type === 'rfp') toast('New RFP on the board: ' + e.msg.replace(/^New RFP: /, ''), 'good');
@@ -1924,11 +1950,15 @@ function soundTick(dt) {
 const taskMarks = {};
 function drawTasks() {
   const el = $('jobs'); if (!el) return; const mine = careerOn ? (st.tasks || []).filter(taskMine) : [];
-  const key = mine.map(t => t.id).join(); if (key !== drawTasks.key) { drawTasks.key = key; el.style.display = mine.length ? 'block' : 'none';
+  const D = careerOn && st.drill;
+  if (D) { const left = D.items.filter(it => !it.done); el.style.display = 'block'; drawTasks.key = 'drill';
+    el.innerHTML = `<b style="color:#ff8a96">DRILL · ${fmtSecs(D.ends - st.t)}</b>${D.items.map(it => `<div style="${it.done ? 'opacity:.45;text-decoration:line-through' : ''}">${it.to === me.name ? '<span class="tag no">you</span> ' : ''}${esc(it.text)}</div>`).join('')}<div style="color:var(--mut);font-size:11px;margin-top:3px">${left.length} left · tablet, Operations, Goals and drills</div>`; }
+  const key = D ? 'drill' : mine.map(t => t.id).join(); if (!D && key !== drawTasks.key) { drawTasks.key = key; el.style.display = mine.length ? 'block' : 'none';
     el.innerHTML = mine.length ? `<b>Crew jobs</b>${mine.slice(0, 4).map(t => { const r = t.rack && HSx.rack(st, t.rack); return `<div>${r ? '<span class="tag">' + esc(r.label) + '</span> ' : ''}${esc(t.text)}${t.to ? '' : ' <span style="color:var(--mut)">(anyone)</span>'}</div>`; }).join('')}<div style="color:var(--mut);font-size:11px;margin-top:3px">Tablet, Home to mark one done</div>` : ''; }
   const want = {}; (careerOn ? st.tasks || [] : []).forEach(t => { if (!t.done && t.rack && t.site === curSite && HSx.rack(st, t.rack)) want[t.id] = t; });
+  if (D && D.site === curSite) D.items.forEach((it, i) => { if (!it.done && HSx.rack(st, it.rack)) want['drill' + D.start + ':' + i] = { id: 'drill' + D.start + ':' + i, rack: it.rack, to: it.to, text: it.kind === 'tap' ? 'RESET TAP ' + it.side : 'REBOOT SERVER' }; });
   Object.keys(taskMarks).forEach(id => { if (!want[id]) { scene.remove(taskMarks[id]); delete taskMarks[id]; } });
-  Object.values(want).forEach(t => { if (taskMarks[t.id]) return; const r = HSx.rack(st, t.rack), s = label('JOB · ' + t.text.slice(0, 22), taskMine(t) ? '#ffb020' : '#8fa3bd', 420, 64, 26); s.position.copy(rackPoint(r, [0, 2.3 + 0.2 * (Object.keys(taskMarks).filter(k => want[k] && want[k].rack === t.rack).length), 0])); s.scale.set(1.05, 0.16, 1); scene.add(s); taskMarks[t.id] = s; });
+  Object.values(want).forEach(t => { if (taskMarks[t.id]) return; const r = HSx.rack(st, t.rack), s = label((String(t.id).startsWith('drill') ? 'DRILL · ' : 'JOB · ') + t.text.slice(0, 22), String(t.id).startsWith('drill') ? '#ff5767' : taskMine(t) ? '#ffb020' : '#8fa3bd', 420, 64, 26); s.position.copy(rackPoint(r, [0, 2.3 + 0.2 * (Object.keys(taskMarks).filter(k => want[k] && want[k].rack === t.rack).length), 0])); s.scale.set(1.05, 0.16, 1); scene.add(s); taskMarks[t.id] = s; });
 }
 function hud() {
   drawTasks();

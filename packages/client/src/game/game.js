@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { HS as HSraw } from '@hyperscale/rules';
 import './brand.js';
 import { installV4, swKey } from './v4.js';
+import { installOffice } from './office.js';
 import { makeSfx } from './sound.js';
 const SFX = makeSfx();
 // which sound a player action makes when it works
@@ -250,6 +251,7 @@ function applySiteLook() {
 const world = { racks: {}, infra: {}, cores: {}, slots: {}, cables: [], fws: [], aisles: [], cableSig: '', zoneSig: '', fwSig: '', aisleSig: '' };
 let st = null;
 let pulledDev = null;   // the server slid out on its rails for upgrades
+const OFFICE = installOffice({ HSx, scene, hitList, ROOM, get st() { return st; } });
 const V4 = installV4({ HSx, scene, world, hitList, ROOM, VANPOS, M, get st() { return st; }, curSite: () => curSite, pulled: () => pulledDev, eye: () => { try { return P.pos; } catch (e) { return { x: 0, z: 0 }; } }, shadowDirty: () => { try { fx.shadowDirty = true; } catch (e) { /* not ready yet */ } }, gq: () => { try { return gq(); } catch (e) { return 1; } },
   drop, box, plane, label, led, faceMat, slotX, zZ, zoneOf, rowSpan, eastPos, westPos, fxRack: (r, g) => fxRack(r, g), shadowTag: g => shadowTag(g) });
 V4.buildWestWall(wallMat);
@@ -421,7 +423,7 @@ const P = { pos: new THREE.Vector3(0, 1.7, 9), yaw: 0, pitch: -0.05 };
 const keys = {};
 let locked = false, playing = false, uiOpen = false, cableMode = null, speed = 1, talking = false;
 function solids() {
-  const out = [];
+  const out = []; OFFICE.solids().forEach(s => out.push(s));
   st.racks.filter(r => r.site === curSite).forEach(r => out.push([slotX(r.slot, r.zone), zZ(r.zone), RACK_W / 2, RACK_D / 2]));
   V4.solids().forEach(s => out.push(s));
   Object.values(CORES).forEach(p => out.push([p.x, p.z, 0.4, 0.6])); out.push([VANPOS.x, VANPOS.z, 1.1, 2.3]);
@@ -565,6 +567,7 @@ function lookText(h) {
   if (h.kind === 'tank') return `<b>Fuel tank</b> · ${Math.round((S.tank || 0) * 100)}% · tops the generators up through the fuel line<br>${S.truck ? amb('Fuel truck on its way') : (S.tank || 0) > 0.95 ? 'Full' : `${K('E')} Order a fuel delivery (${money(HSx.fuelPrice(st, curSite))})`}`;
   if (h.kind === 'bus') { const b = st.bus[h.zone + ':' + h.side]; return `<b>Busway ${h.side}</b> over ${zoneOf(h.zone).name} · fed from ${b ? esc(b.ups) : '?'} · clip a tap box above a rack and plug that side's power strip in<br>${K('E')} Power`; }
   if (h.kind === 'tap') { const r = HSx.rack(st, h.rack), t = r && (r.taps || {})[h.side]; if (!r) return ''; return `<b>Tap box ${h.side}</b> for rack ${r.label}${t ? ' · ' + HSx.TAPS[t.t].a + ' A (' + HSx.TAPS[t.t].kw + ' kW)' : ''}${t && t.trip ? ' · ' + red('TRIPPED') + `<br>${K('E')} Reset` : `<br>${K('E')} Open rack`}`; }
+  if (h.kind === 'desk') return `<b>Command desk</b> · four monitors that show every site · ${K('E')} Sit down and run the whole company from here`;
   if (h.kind === 'bench') return `<b>Workbench and spares shelves</b> · ${HSx.spareCount(st)} of ${st.shelves * HSx.SHELF_PARTS} parts · ${K('E')} Spare parts`;
   if (h.kind === 'tote') { const o = (st.orders || []).find(x => x.id === h.id); return o ? `<b>Delivered:</b> ${o.n} x ${esc(HSx.PARTS[o.slot][o.tier].n)} · ${K('E')} Carry to the spares shelves` : ''; }
   if (h.kind === 'mgmtcore') return `<b>Management core</b> · its own network: remote tools work even when the main network is down · ${K('E')} Remote tools`;
@@ -616,6 +619,7 @@ function use() {
   else if (h.kind === 'tank') { if (S.truck) toast('The fuel truck is already on its way', 'warn'); else if ((S.tank || 0) > 0.95) toast('The tank is full'); else approve(HSx.fuelPrice(st, curSite), 'a fuel delivery', () => { if (HSx.orderFuel(st, curSite)) { toast('Fuel truck ordered', 'good'); syncScene(); } else toast('Not enough money', 'bad'); }); }
   else if (h.kind === 'bus') openTablet('power');
   else if (h.kind === 'tap') { const r = HSx.rack(st, h.rack), t = r && (r.taps || {})[h.side]; if (t && t.trip) { HSx.resetTap(st, r.id, h.side); toast(`Tap box ${h.side} reset`, 'good'); syncScene(); } else if (r) openRack(r.id, 'power'); }
+  else if (h.kind === 'desk') openDesk();
   else if (h.kind === 'bench') openTablet('parts');
   else if (h.kind === 'tote') { if (HSx.stockOrder(st, h.id)) { toast('Parts carried to the spares shelves', 'good'); syncScene(); } else toast('The shelves are full. Build another shelf at the workbench or sell some spares.', 'warn'); }
   else if (h.kind === 'mgmtcore') openTablet('remote');
@@ -642,11 +646,11 @@ $('panel').addEventListener('pointerenter', () => panelHover = true); $('panel')
 $('panel').addEventListener('pointerdown', () => panelTouch = performance.now(), true);
 const panelBusy = () => panelHover || performance.now() - panelTouch < 2500 || /SELECT|INPUT/.test((document.activeElement || {}).tagName || '') || (panelKind === 'tablet' && /shop|network/.test(panelArg || tabletTab));
 function openPanel(kind, arg, html) { panelKind = kind; panelArg = arg; uiOpen = true; if (locked) document.exitPointerLock(); $('panelBody').innerHTML = html; $('panelBody').scrollTop = 0; $('panel').classList.add('show'); bindPanel(); }
-function closePanel() { const was = uiOpen, srv = panelKind === 'server'; $('panel').classList.remove('show'); $('panel').classList.remove('side'); $('panel').classList.remove('wide'); uiOpen = false; panelKind = null;
+function closePanel() { const was = uiOpen, srv = panelKind === 'server'; $('panel').classList.remove('show'); $('panel').classList.remove('side'); $('panel').classList.remove('wide'); $('panel').classList.remove('desk'); uiOpen = false; panelKind = null;
   if (srv) { pulledDev = null; if (srvBack) { P.pos.copy(srvBack.pos); P.yaw = srvBack.yaw; P.pitch = srvBack.pitch; srvBack = null; } syncScene(); }
   if (was) relockSoon(); }
 $('panel').addEventListener('click', e => { if (e.target.id === 'panel') closePanel(); });
-function refreshPanel() { if (!uiOpen) return; const sc = $('panelBody').scrollTop, rp0 = $('panelBody').querySelector('.rkpane'), rs = rp0 ? rp0.scrollTop : 0; const map = { rack: rackHTML, infra: infraHTML, core: coreHTML, tablet: tabletHTML, server: serverHTML }; if (map[panelKind]) { $('panelBody').innerHTML = map[panelKind](panelArg); bindPanel(); $('panelBody').scrollTop = sc; const rp1 = $('panelBody').querySelector('.rkpane'); if (rp1) rp1.scrollTop = rs; } }
+function refreshPanel() { if (!uiOpen) return; const sc = $('panelBody').scrollTop, rp0 = $('panelBody').querySelector('.rkpane'), rs = rp0 ? rp0.scrollTop : 0; const map = { rack: rackHTML, infra: infraHTML, core: coreHTML, tablet: tabletHTML, server: serverHTML, desk: deskHTML }; if (map[panelKind]) { $('panelBody').innerHTML = map[panelKind](panelArg); bindPanel(); $('panelBody').scrollTop = sc; const rp1 = $('panelBody').querySelector('.rkpane'); if (rp1) rp1.scrollTop = rs; } }
 function act(fn) { return () => { fn(); syncScene(); refreshPanel(); }; }
 const shapeSVG = (t) => { const A = HSx.APPS[t]; const p = { hexagon: '<polygon points="7,0 13,3.5 13,10.5 7,14 1,10.5 1,3.5"/>', circle: '<circle cx="7" cy="7" r="6"/>', triangle: '<polygon points="7,1 13,13 1,13"/>', square: '<rect x="1" y="1" width="12" height="12"/>' }[A.shape]; return `<svg class="shape" viewBox="0 0 14 14" aria-hidden="true" fill="${A.color}">${p}</svg>`; };
 function targetsFor(type) { const out = [['idle', 'Idle · rents on spot market']]; st.customers.forEach(cu => cu.apps.forEach((a, i) => { if (a.type === type) out.push([cu.id + ':' + i, `${cu.name} · app ${i} (${HSx.APPS[a.type].name})`]); })); if (type === 'G') out.push(['agent', 'Agent Ops (AI products)']); return out; }
@@ -1050,6 +1054,49 @@ function reqName(rq, cu) { const a = cu.apps[rq.app]; return rq.kind === 'intern
 function openRack(id, sel) { if (sel) rackSel[id] = sel; openPanel('rack', id, rackHTML(id)); $('panel').classList.add('wide'); }
 function openInfra(id) { openPanel('infra', id, infraHTML(id)); }
 function openCore(id) { openPanel('core', id, coreHTML(id)); }
+// ---------- the command desk: four monitors, every site, no driving ----------
+function openDesk() { if (!playing) return; const s = OFFICE.SEAT; P.pos.set(s.x, P.pos.y, s.z); P.yaw = s.yaw; P.pitch = -0.3; SFX.play('ui'); openPanel('desk', null, deskHTML()); $('panel').classList.add('wide'); $('panel').classList.add('desk'); }
+function deskHTML() {
+  const open = HSx.SITES.filter(si => st.sites[si.id].open), mon = (col, title, right, body) => `<section class="mon" style="--mc:${col}"><header><b>${title}</b><span>${right}</span></header><div class="monb">${body}</div></section>`;
+  const row = (a, b, c) => `<div class="mrow"><div>${a}</div><div>${b || ''}</div><div class="row" style="gap:6px;justify-content:flex-end">${c || ''}</div></div>`, sm = 'style="min-height:30px;padding:0 10px;font-size:12px"';
+  // 1: every site, and everything that needs a person
+  const siteRows = open.map(si => { const S = st.sites[si.id], racks = st.racks.filter(r => r.site === si.id), on = racks.filter(r => !HSx.rackStatus(st, r)).length;
+    const bad = racks.reduce((a, r) => a + r.bays.filter(d => d && (d.broken || d.hung)).length + (HSx.rackStatus(st, r) ? 1 : 0), 0) + st.infra.filter(x => x.site === si.id && (x.broken || x.tripped || x.out)).length + st.cores.filter(c => c.site === si.id && c.broken).length + (S.grid.up ? 0 : 1);
+    const hot = racks.reduce((a, r) => Math.max(a, r.temp || 0), 0);
+    return row(`<b>${esc(si.name)}</b>${si.id === curSite ? ' <span class="tag ok">here</span>' : ''}`, `${on}/${racks.length} racks · ${hot ? hot.toFixed(0) + '°C hottest · ' : ''}${bad ? red(bad + ' alert' + (bad > 1 ? 's' : '')) : grn('all good')}`, si.id !== curSite ? `<button data-drive="${si.id}" ${sm}>Drive</button>` : ''); }).join('');
+  const sick = []; st.racks.forEach(r => r.bays.forEach((d, i) => { if (d && (d.hung || d.setup === false || (d.broken && !d.diag)) && !(d.buildLeft > 0)) sick.push({ r, d, i }); }));
+  const sickRows = sick.slice(0, 5).map(({ r, d, i }) => { const m = HSx.managed(st, r, d), dis = m ? '' : 'disabled title="No live management cable"';
+    return row(`${esc(siteName(r.site))} · ${esc(r.nick || r.label)} U${i + 1}`, d.hung ? red('not responding') : d.broken ? red('failed') : amb('needs setup'), d.hung ? `<button class="pri" data-rop="${d.id}:reboot" ${dis} ${sm}>Reboot</button>` : d.broken ? `<button data-rop="${d.id}:diag" ${dis} ${sm}>Diagnose</button>` : `<button class="pri" data-rop="${d.id}:setup" ${dis} ${sm}>Set up</button>`); }).join('');
+  const tix = (st.tickets || []).filter(t => !t.closed).sort((a, b) => a.due - b.due).slice(0, 4).map(t => { const left = t.due - st.t;
+    return row(`${esc(t.label)}`, `${esc(siteName(t.site))} · ${left < 0 ? red('late') : Math.ceil(left / 60) + ' min'}${t.claimedBy ? ' · ' + esc(t.claimedBy) : ''}`, t.claimedBy ? '' : `<button class="pri" data-claim="${t.id}:1" ${sm}>I'm on it</button>`); }).join('');
+  const m1 = siteRows + (sickRows ? `<h4>Servers you can fix from here</h4>${sickRows}${sick.length > 5 ? `<p class="sub">and ${sick.length - 5} more</p>` : ''}` : '') + (tix ? `<h4>Pager</h4>${tix}` : '') + (!sickRows && !tix ? '<p class="sub" style="margin-top:10px">Nothing is broken anywhere. Enjoy the quiet.</p>' : '');
+  // 2: customers
+  const cus = st.customers.map(cu => { const p = slaPct(cu), need = cu.apps.reduce((a, x) => a + x.need, 0), got = cu.apps.reduce((a, x) => a + Math.min(x.need, x.delivered || 0), 0), ok = cu.apps.every(a => a.ok), e = cu.kind ? HSx.nextEvent(st, cu) : null;
+    return `<div class="mrow" style="grid-template-columns:1.3fr 1fr auto"><div><b>${esc(cu.name)}</b>${kindTag(cu.kind)}<br><span style="color:var(--mut);font-size:12px">${esc(siteName(cu.site))} · ${money((cu.rate || 0) * 60)}/min${e ? ' · ' + (e.live ? amb((HSx.EV_NAME[e.kind] || 'busy') + ' live') : (HSx.EV_NAME[e.kind] || 'busy') + ' in ' + fmtSecs(Math.max(0, e.at - st.t))) : ''}</span></div>
+      <div>${bar(got, need, ok ? '#2fe08a' : '#ff5767')}<span style="font-size:12px;color:var(--mut)">${st.t < cu.sla.start ? 'setting up' : `SLA ${p.toFixed(2)}% of ${cu.sla.target}%`}</span></div>
+      <div class="row" style="gap:6px;justify-content:flex-end">${cu.grow ? `<button class="pri" data-grow="${cu.id}:1" ${sm}>Accept growth</button>` : ok ? grn('OK') : red('short')}</div></div>`; }).join('');
+  const nB = (st.rfps || []).length, nS = (st.smalls || []).length;
+  const m2 = (cus || '<p class="sub">No customers yet. Sign a small job to get going.</p>') + `<div class="row" style="margin-top:10px"><button data-open="rfp" ${sm}>Bid board${nB ? ' (' + nB + ')' : ''}</button><button data-open="small" ${sm}>Small jobs${nS ? ' (' + nS + ')' : ''}</button><button data-open="customers" ${sm}>All contracts</button></div>`;
+  // 3: power and cooling
+  const m3 = open.map(si => { const S = st.sites[si.id], ups = st.infra.filter(x => x.site === si.id && HSx.cat(x.model).kind === 'ups'), upsKw = ups.filter(x => !x.broken).reduce((a, x) => a + HSx.cat(x.model).kw, 0), gens = st.infra.filter(x => x.site === si.id && HSx.cat(x.model).kind === 'gen');
+    const cool = st.infra.filter(x => x.site === si.id && x.cap != null && x.heat != null), heat = cool.reduce((a, x) => a + (x.heat || 0), 0), cap = cool.reduce((a, x) => a + (x.cap || 0), 0), batt = ups.length ? Math.min(...ups.map(u => u.charge ?? 1)) : null, fuel = gens.length ? Math.min(...gens.map(x => x.fuel ?? 1)) : null;
+    return `<div class="mrow" style="grid-template-columns:1fr 1.4fr"><div><b>${esc(si.name)}</b><br>${S.grid.up ? grn('Grid OK') : red('GRID DOWN')}${S.onGen ? ' · ' + amb('on generator') : ''}<br><span style="font-size:12px;color:var(--mut)">PUE ${(S.pue || 0).toFixed(2)}</span></div>
+      <div><span style="font-size:12px">Power ${(S.load || 0).toFixed(1)} of ${upsKw} kW</span>${bar(S.load || 0, upsKw || 1, (S.load || 0) > upsKw * 0.9 ? '#ff5767' : '#ffc928')}<span style="font-size:12px">Cooling ${heat.toFixed(1)} of ${cap.toFixed(1)} kW</span>${bar(heat, cap || 1, heat > cap * 0.9 ? '#ff5767' : '#2ee6ff')}
+      <span style="font-size:12px;color:var(--mut)">${batt != null ? 'UPS battery ' + Math.round(batt * 100) + '%' : 'no UPS'}${fuel != null ? ' · generator fuel ' + Math.round(fuel * 100) + '%' : ' · no generator'}</span></div></div>`; }).join('') + `<div class="row" style="margin-top:10px"><button data-open="power" ${sm}>Power</button><button data-open="cooling" ${sm}>Cooling and gear</button><button data-open="network" ${sm}>Network</button></div>`;
+  // 4: the company
+  const H = OFFICE.hist, lo = Math.min(...H), hi = Math.max(...H), sp = Math.max(1, hi - lo), pts = H.map((v, k) => `${(k / Math.max(1, H.length - 1) * 300).toFixed(1)},${(56 - (v - lo) / sp * 50).toFixed(1)}`).join(' ');
+  const T = HSx.team(st), techs = T.map(k => { const job = (st.techJobs || []).find(j => j.tech === k.id);
+    return row(`<b>${esc(k.name)}</b> <span class="tag">${HSx.TECH_SKILLS[k.skill]}</span>`, job ? amb('repairing · ' + job.left + ' s') : 'waiting', `<select data-techsite="${k.id}" aria-label="Send ${esc(k.name)} to" style="min-height:30px;font-size:12px"><option value="any" ${k.site === 'any' ? 'selected' : ''}>All sites</option>${open.map(si => `<option value="${si.id}" ${k.site === si.id ? 'selected' : ''}>${esc(si.name)}</option>`).join('')}</select>`); }).join('');
+  const G = st.goals, gDone = G ? G.items.filter(x => x.done).length : 0, jobs = (st.tasks || []).length;
+  const m4 = `<div class="row" style="align-items:flex-end;justify-content:space-between"><div><div class="ch" style="font-size:26px;font-weight:700">${money(st.money)}</div><span style="color:${(st.lastNet || 0) >= 0 ? '#7ad7a0' : '#ff8a96'}">${(st.lastNet || 0) >= 0 ? '+' : ''}${money((st.lastNet || 0) * 60)}/min net</span> · level ${st.level} · reputation ${Math.round(st.rep)}</div>
+    <div style="text-align:right"><svg viewBox="0 0 300 60" width="220" height="44" aria-label="Company value over time"><polyline points="${pts}" fill="none" stroke="#ff3fb4" stroke-width="2.5"/></svg><br><span style="font-size:12px;color:var(--mut)">company value ${money(HSx.companyValue(st))}</span></div></div>
+    ${G ? row('<b>Crew goals</b>', `${gDone} of ${G.items.length} done${st.weekly && !st.weekly.done ? ' · weekly challenge open' : ''}`, `<button data-open="goals" ${sm}>Goals and drills</button>`) : ''}
+    ${row('<b>Crew jobs</b>', jobs ? jobs + ' open' : 'none open', `<button data-open="tasks" ${sm}>Crew jobs</button>`)}
+    <h4>Technicians</h4>${techs || '<p class="sub">Nobody hired yet.</p>'}<div class="row" style="margin-top:8px"><button data-open="staff" ${sm}>Hire and train</button><button data-open="shop" ${sm}>Store</button><button data-open="ledger" ${sm}>Ledger</button></div>`;
+  const nAl = sick.length + (st.tickets || []).filter(t => !t.closed).length;
+  return `<div class="deskhead"><h2 style="margin:0">Command desk <span style="color:var(--mut);font-size:14px;font-weight:500">· ${esc(st.name || 'Hyperscale Co.')} · every site, live</span></h2><div class="row"><button data-open="home">Open the tablet</button><button class="pri" data-close>Stand up</button></div></div>
+  <div class="monwall">${mon('#2ee6ff', 'All sites', nAl ? nAl + ' need you' : 'all clear', m1)}${mon('#2fe08a', 'Customers', st.customers.length + ' signed', m2)}${mon('#ffc928', 'Power and cooling', open.length + ' site' + (open.length > 1 ? 's' : ''), m3)}${mon('#ff3fb4', 'Company', 'day ' + (Math.floor(st.t / HSx.DAY) + 1), m4)}</div>`;
+}
 function openTablet(tab) { if (!playing) return; tab = tab || 'home'; openPanel('tablet', tab, tabletHTML(tab)); $('panel').classList.add('wide'); }
 // ---------- slide-out server upgrades: the server rides out on its rails, lid up, with a parts menu ----------
 let srvSlot = 'cpu', srvBack = null;
@@ -1236,6 +1283,7 @@ function bindPanel() {
   on('[data-site]', b => { const id = b.dataset.site; const si = HSx.SITES.find(x => x.id === id); approve(si.price, si.name, act(() => HSx.openSite(st, id) || toast('Finish the goals first', 'warn'))); });
   on('[data-fiber]', b => act(() => HSx.buyFiber(st, b.dataset.fiber) || toast('Not enough money', 'bad'))());
   on('[data-drive]', b => { closePanel(); drive(b.dataset.drive); });
+  on('[data-open]', b => { $('panel').classList.remove('desk'); openTablet(b.dataset.open); });
   on('[data-paint]', b => act(() => { const [id, c] = b.dataset.paint.split(':'); HSx.paintRack(st, id, c); })());
   on('[data-nick]', b => act(() => { HSx.nameRack(st, b.dataset.nick, $('rkNick').value); toast('Rack name saved', 'good'); })());
   on('[data-zname]', b => act(() => { HSx.nameZone(st, b.dataset.zname, $('znName').value); toast('Row name saved', 'good'); })());
@@ -1933,7 +1981,7 @@ function step(dt, t) {
       P.pos.addScaledVector(mv, run * dt); const c = { x: P.pos.x, z: P.pos.z }; collide(c); P.pos.x = c.x; P.pos.z = c.z;
     }
     poseTick(dt); sendPos(dt); crewTick(dt); soundTick(dt);
-    slow += dt; if (slow > 0.25) { slow = 0; syncScene(); V4.tickLod(); hud(); if (view === 1 && Math.random() < 0.2) applyView(); panelTick += 0.25; if (uiOpen && panelKind !== 'end' && panelTick >= 1 && !panelBusy()) { panelTick = 0; refreshPanel(); } }
+    slow += dt; if (slow > 0.25) { slow = 0; syncScene(); V4.tickLod(); OFFICE.tick(); hud(); if (view === 1 && Math.random() < 0.2) applyView(); panelTick += 0.25; if (uiOpen && panelKind !== 'end' && panelTick >= 1 && !panelBusy()) { panelTick = 0; refreshPanel(); } }
     wallT += dt; if (wallT > 1) { wallT = 0; drawWall(); drawVoice(); proximity(); }
     if (view === 2) world.cables.forEach(c => c.balls.forEach(b => { b.userData.u = (b.userData.u + dt * 0.18 * (reduce.matches ? 0.3 : 1)) % 1; b.position.copy(c.path.getPointAt(b.userData.u)); }));
     const pulse = 0.5 + 0.5 * Math.sin(t / 180);
@@ -2006,7 +2054,7 @@ function fillAll() { st.freeUnlock = true; st.money = 1e7; st.level = 12; st.rep
   HSx.tick(st); applySiteLook(); syncScene(); drawWall(); }
 function aimAt(pt, normal, dist) { const eye = pt.clone().add(normal.clone().multiplyScalar(dist || 0.6)); P.pos.copy(eye); const d = pt.clone().sub(eye); P.yaw = Math.atan2(-d.x, -d.z); P.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z)); }
 const aimCore = (id, port) => aimAt(corePortPoint(id, port), new THREE.Vector3(0, 0, 1), 0.7);
-window.__hs = { net: NET, HSx, SFX, onSnap, world, aimCore, V4, openServer, fillAll, renderer, scene, camera, get st() { return st; }, openTablet, openRack, openInfra, P, use, step, setLook: (y, p) => { P.yaw = y; P.pitch = p; }, get look() { return { hit: lookHit, port: lookPort }; }, get mode() { return cableMode; } };
+window.__hs = { net: NET, HSx, SFX, openDesk, OFFICE, onSnap, world, aimCore, V4, openServer, fillAll, renderer, scene, camera, get st() { return st; }, openTablet, openRack, openInfra, P, use, step, setLook: (y, p) => { P.yaw = y; P.pitch = p; }, get look() { return { hit: lookHit, port: lookPort }; }, get mode() { return cableMode; } };
 void drawCareers(); drawRunning();
 requestAnimationFrame(frame);
 }

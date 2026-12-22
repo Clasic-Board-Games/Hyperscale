@@ -96,8 +96,18 @@ select{font:600 14px Inter;background:#16233a;color:var(--ink);border:1px solid 
 .hero{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px}
 #approve .ev{pointer-events:auto}
 input{font:600 14px Inter}
-.panel input:not([type]),.panel input[type=text],.tb input:not([type]),.rk input:not([type]){background:#0b1422;color:#e8f1ff;border:1px solid #2b3b57;border-radius:10px;padding:0 10px;min-height:38px}
-.panel input::placeholder,.tb input::placeholder,.rk input::placeholder{color:#6f7f99}
+.sheet input:not([type]),.sheet input[type=text]{background:#0b1422;color:#e8f1ff;border:1px solid #2b3b57;border-radius:10px;padding:0 10px;min-height:38px}
+#panel.desk .sheet{width:min(1500px,97vw);max-width:none;max-height:95vh}
+.deskhead{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.monwall{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.mon{border:6px solid #05080d;outline:1px solid #26344a;border-radius:12px;background:#08101b;min-height:250px;max-height:42vh;display:flex;flex-direction:column;box-shadow:0 0 24px color-mix(in srgb,var(--mc) 18%,transparent)}
+.mon header{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:3px solid var(--mc);font-family:"Chakra Petch",Inter,sans-serif;text-transform:uppercase;letter-spacing:.04em;font-size:14px}
+.mon header b{color:var(--mc)}.mon header span{color:var(--mut);font-size:12px}
+.monb{padding:4px 12px 12px;overflow:auto;flex:1}
+.monb h4{margin:12px 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
+.mrow{display:grid;grid-template-columns:1fr 1.2fr auto;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid #152133;font-size:13px}
+@media (max-width:900px){.monwall{grid-template-columns:1fr}.mon{max-height:none}}
+.sheet input::placeholder{color:#6f7f99}
 @media(max-width:820px){.hero{grid-template-columns:1fr}#feed{display:none}#voice{width:150px}.vc .rl{display:none}#hint{display:none}.stat.hide-s{display:none}}
 #touch{position:fixed;inset:0;z-index:4;display:none;pointer-events:none}
 #touch .stick{position:absolute;left:24px;bottom:24px;width:130px;height:130px;border-radius:50%;background:#ffffff12;border:2px solid #ffffff30;pointer-events:auto}

@@ -84,7 +84,7 @@ const root = {};
   const RUN_LEN = { garage: { tx: 6, gen: 8, ups: 5, pipe: 8 }, warehouse: { tx: 14, gen: 18, ups: 10, pipe: 16 }, hall: { tx: 24, gen: 30, ups: 16, pipe: 26 } };
   const TANK_KW = { garage: 150, warehouse: 700, hall: 2500 };   // generator kW one full tank can fill once
   const START_TX = { garage: 0, warehouse: 1, hall: 2 };
-  const PSU_PRICE = 150, PART_SECS = 15, VM_LEVEL = 4, SETUP_SECS = 10, REBOOT_SECS = 8, FAILOVER_SECS = 5;
+  const PSU_PRICE = 150, PART_SECS = 0, VM_LEVEL = 4, SETUP_SECS = 10, REBOOT_SECS = 8, FAILOVER_SECS = 5;
 
   // Network: providers, uplink tiers, cable types, optics.
   const PROVIDERS = {
@@ -237,8 +237,8 @@ const root = {};
   function upgradePart(st, devId, slot) {
     const d = device(st, devId); if (!d || d.broken || d.buildLeft > 0 || !PARTS[slot]) return false;
     const next = (d.parts[slot] || 0) + 1, t = PARTS[slot][next]; if (!t || !partOk(st, slot, next)) return false;
-    if (!spend(st, t.p)) return false; d.parts[slot] = next; d.buildLeft = PART_SECS; d.buildWhat = 'upgrade';
-    say(st, `Fitting ${partName(d, slot)} (${PART_SECS} s offline)`); return true;
+    if (!spend(st, t.p)) return false; d.parts[slot] = next;
+    say(st, `Fitted ${partName(d, slot)}`); return true;
   }
   function addPsu(st, devId) { const d = device(st, devId); if (!d || d.psu === 2 || !spend(st, PSU_PRICE)) return false; d.psu = 2; say(st, 'Second power supply fitted. This server now rides through losing one PDU.', 'good'); return true; }
 
@@ -1170,29 +1170,53 @@ const root = {};
     const room = shelfRoom(st); if (room <= 0) return false; const n = Math.min(room, o.n), k = spareKey(o.slot, o.tier);
     st.spares[k] = (st.spares[k] || 0) + n; o.n -= n; if (o.n <= 0) st.orders = st.orders.filter(x => x !== o); return true;
   }
-  // swap a part with the server slid out on its rails. Drives and fans swap live; the rest shut the server down briefly.
+  // swap a part with the server slid out on its rails. Every part swaps at once, with no wait and no downtime.
   function fitPart(st, devId, slot, tier) {
     tier = +tier; const d = device(st, devId); if (!d || !d.parts || d.broken || d.buildLeft > 0 || !partSlots(d).includes(slot) || !PARTS[slot][tier]) return false;
     const cur = d.parts[slot] || 0, k = spareKey(slot, tier); if (tier === cur || !(st.spares[k] > 0)) return false;
     if (--st.spares[k] <= 0) delete st.spares[k];
     const back = spareKey(slot, cur); st.spares[back] = (st.spares[back] || 0) + 1;     // the old part goes on the shelf (it may overflow the shelf until sold)
-    d.parts[slot] = tier; if (!HOT_SWAP[slot]) { d.buildLeft = PART_SECS; d.buildWhat = 'upgrade'; }
+    d.parts[slot] = tier;
     st.jobs = (st.jobs || []).filter(j => !(j.dev === devId && j.slot === slot && j.tier === tier));
-    say(st, HOT_SWAP[slot] ? `Swapped in ${partName(d, slot)} live` : `Fitting ${partName(d, slot)} (${PART_SECS} s offline)`); return true;
+    say(st, `Fitted ${partName(d, slot)}`); return true;
   }
   const spareValue = (st, slot, tier) => Math.round(PARTS[slot][tier].p * 0.5 * (slot === 'gpu' ? (st.market || {}).G || 1 : 1)) || 5;
   function sellSpare(st, key, n) { const [slot, tier] = String(key).split(':'); if (!PARTS[slot] || !PARTS[slot][+tier]) return 0; n = Math.min(Math.max(1, +n || 1), st.spares[key] || 0); if (n <= 0) return 0;
     const v = spareValue(st, slot, +tier) * n; st.spares[key] -= n; if (st.spares[key] <= 0) delete st.spares[key]; st.money += v; st.ledger.sold = (st.ledger.sold || 0) + v; say(st, `Sold ${n} x used ${PARTS[slot][+tier].n} for $${v.toLocaleString()}`, 'good'); return v; }
-  // after upgrading one server by hand: queue the same parts for every other server of that model, ordering what the shelf lacks
+  // queued part swaps fit themselves: from the shelf if the part is there, else straight from a delivered order (no shelf room or technician needed)
+  function runJobs(st) {
+    if (!(st.jobs || []).length) return 0; let done = 0;
+    st.jobs.slice().forEach(j => { const d = device(st, j.dev);
+      if (!d || !d.parts || (d.parts[j.slot] || 0) === j.tier) { st.jobs = st.jobs.filter(x => x !== j); return; }
+      if (d.broken || d.buildLeft > 0) return; const k = spareKey(j.slot, j.tier);
+      if (!(st.spares[k] > 0)) { const o = (st.orders || []).find(x => x.n > 0 && st.t >= x.readyAt && spareKey(x.slot, x.tier) === k); if (!o) return; o.n--; st.spares[k] = (st.spares[k] || 0) + 1; }
+      if (fitPart(st, j.dev, j.slot, j.tier)) done++; });
+    st.orders = (st.orders || []).filter(o => o.n > 0); return done;
+  }
+  // order what the queued swaps still lack; swaps that cannot be paid for are dropped. Returns { cost, short }
+  function orderForJobs(st, site) {
+    const want = {}; let cost = 0, short = 0; st.jobs.forEach(j => { const k = spareKey(j.slot, j.tier); want[k] = (want[k] || 0) + 1; });
+    Object.keys(want).forEach(k => { const [slot, t] = k.split(':'), tier = +t, price = PARTS[slot][tier].p; let lack = want[k] - (st.spares[k] || 0) - onOrder(st, k); if (lack <= 0) return;
+      const can = partOk(st, slot, tier) ? Math.min(lack, price > 0 ? Math.floor(st.money / price) : lack) : 0;
+      if (can > 0 && orderPart(st, slot, tier, can, site)) { cost += price * can; lack -= can; }
+      for (let i = st.jobs.length - 1; i >= 0 && lack > 0; i--) if (spareKey(st.jobs[i].slot, st.jobs[i].tier) === k) { st.jobs.splice(i, 1); lack--; short++; } });
+    return { cost, short };
+  }
+  // give every other server in the same rack the same parts as this one: fitted at once from the shelf, the rest ordered and fitted when delivered
   function copySetup(st, devId) {
-    const src = device(st, devId); if (!src || !src.parts) return null; st.jobs = st.jobs || []; const want = {}; let jobs = 0, cost = 0;
-    st.racks.forEach(r => r.bays.forEach(d => { if (!d || d === src || d.model !== src.model) return;
-      partSlots(d).forEach(slot => { const tier = src.parts[slot] || 0; if ((d.parts[slot] || 0) === tier || st.jobs.some(j => j.dev === d.id && j.slot === slot)) return;
-        st.jobs.push({ id: id(st, 'J'), dev: d.id, slot, tier }); jobs++; const k = spareKey(slot, tier); want[k] = (want[k] || 0) + 1; }); }));
-    Object.keys(want).forEach(k => { const [slot, tier] = k.split(':'); const other = st.jobs.filter(j => spareKey(j.slot, j.tier) === k).length;
-      const lack = other - (st.spares[k] || 0) - onOrder(st, k); if (lack > 0) { const o = orderPart(st, slot, +tier, lack, rackOf(st, devId).site); if (o) cost += PARTS[slot][+tier].p * lack; } });
-    if (jobs) say(st, `Copy setup: ${jobs} part swap${jobs > 1 ? 's' : ''} queued for matching servers. Technicians fit them, or do them by hand.`, 'good');
-    return { jobs, cost };
+    const src = device(st, devId), r = src && rackOf(st, devId); if (!src || !src.parts || !r) return null; st.jobs = st.jobs || []; let jobs = 0;
+    r.bays.forEach(d => { if (!d || d === src || !d.parts) return;
+      partSlots(d).forEach(slot => { const tier = src.parts[slot]; if (tier == null || (d.parts[slot] || 0) >= tier) return;       // never swaps a better part for a worse one
+        st.jobs = st.jobs.filter(j => !(j.dev === d.id && j.slot === slot)); st.jobs.push({ id: id(st, 'J'), dev: d.id, slot, tier }); jobs++; }); });
+    const fitted = runJobs(st), o = orderForJobs(st, r.site), waiting = jobs - fitted - o.short;
+    if (jobs) say(st, `Copy parts in ${r.label}: ${fitted} fitted from the shelf${waiting > 0 ? `, ${waiting} ordered and will fit themselves on delivery` : ''}${o.short ? `, ${o.short} skipped (not enough money or not unlocked)` : ''}`, 'good');
+    return { jobs, fitted, waiting: Math.max(0, waiting), short: o.short, cost: o.cost };
+  }
+  // order one part for one server; it fits itself when the delivery arrives
+  function orderFit(st, devId, slot, tier) {
+    tier = +tier; const d = device(st, devId), r = d && rackOf(st, devId); if (!d || !d.parts || !r || !partSlots(d).includes(slot) || !(PARTS[slot] || [])[tier] || (d.parts[slot] || 0) === tier) return false;
+    st.jobs = (st.jobs || []).filter(j => !(j.dev === devId && j.slot === slot)); st.jobs.push({ id: id(st, 'J'), dev: devId, slot, tier });
+    if (runJobs(st)) return true; const o = orderForJobs(st, r.site); return !o.short;
   }
   function doJob(st, jid) { const j = (st.jobs || []).find(x => x.id === jid); if (!j) return false; const d = device(st, j.dev); if (!d) { st.jobs = st.jobs.filter(x => x !== j); return false; } return fitPart(st, j.dev, j.slot, j.tier); }
   function cancelJobs(st, devId) { const n = (st.jobs || []).length; st.jobs = (st.jobs || []).filter(j => devId && j.dev !== devId); return n - st.jobs.length; }
@@ -1200,8 +1224,7 @@ const root = {};
   function techChores(st) {
     st.racks.forEach(r => r.bays.forEach(d => { if (!d || !managed(st, r, d)) return; if (d.hung && !d.broken) serverOp(st, d.id, 'reboot', true); else if (d.setup === false) serverOp(st, d.id, 'setup', true); }));
     (st.orders || []).slice().forEach(o => { if (st.t >= o.readyAt + 10) stockOrder(st, o.id); });
-    if (st.t % 20 === 0) { let n = st.staff.techs; (st.jobs || []).slice().forEach(j => { if (n <= 0) return; const d = device(st, j.dev), r = d && rackOf(st, j.dev); if (!d) { st.jobs = st.jobs.filter(x => x !== j); return; } if (managed(st, r, d) && fitPart(st, j.dev, j.slot, j.tier)) n--; }); }
-  }
+      }
 
   // ---- yard power: transformers, switchgear, runs, busways, tap boxes ----
   const pw = (st, site, side) => { const S = st.sites[site]; return S && S.open && S.pw[side === 'B' ? 'B' : 'A']; };
@@ -1248,6 +1271,7 @@ const root = {};
   function orderFuel(st, site) { const S = st.sites[site]; if (!S || !S.open || S.truck || S.tank > 0.95 || !spend(st, fuelPrice(st, site))) return false; S.truck = st.t + FUEL_SECS; say(st, `${siteLabel(site)}: fuel truck on its way (${FUEL_SECS} s)`); st.events.push({ type: 'truck', site }); return true; }
   function tickYard(st) {
     (st.orders || []).forEach(o => { if (st.t === o.readyAt) { say(st, `Parts delivered to the loading dock: ${o.n} x ${PARTS[o.slot][o.tier].n}`, 'good'); st.events.push({ type: 'parts', id: o.id }); } });
+    runJobs(st);
     SITES.forEach(si => { const S = st.sites[si.id]; if (!S.open) return;
       if (S.truck && st.t >= S.truck) { S.truck = 0; S.tank = 1; say(st, `${si.name}: fuel delivered, the yard tank is full`, 'good'); }
       const W = weather(st, si.id), k = 0.00002 * (1 + W.rain * 2 + W.snow * 2 + (W.storm ? 3 : 0));
@@ -1305,7 +1329,7 @@ const root = {};
     // v4
     migrate, RACK_UNITS, RACK_U, uOf, uMap, fitsAt, freeU, usedU, rackFreeU, moveDevice, compactRack, buyRackUps, mountFirewall, rackUps, fwPowered, HOT_SWAP, SHELF_PARTS, SHELF_PRICE, SHELF_MAX, PART_DELIVERY, TX, BREAKERS, TAPS, ATS_PRICE, ATS_LVL, SERVICE_PRICE, FUEL_PRICE, RUN_LEN, TANK_KW, MGMT_PATCH, SETUP_SECS, REBOOT_SECS, FAILOVER_SECS,
     jackCount, sw, swUp, nicGbps, bestCable, linkGbps, patchJack, unpatchJack, patchMgmt, unpatchMgmt, mgmtUplink, netOf, bwNeed, netFactor, setFailover, managed, serverOp, setupAll, allSw, feedLive, liveFeeds, swWatts,
-    spareKey, spareCount, shelfRoom, onOrder, buyShelf, orderPart, stockOrder, fitPart, spareValue, sellSpare, copySetup, doJob, cancelJobs,
+    spareKey, spareCount, shelfRoom, onOrder, buyShelf, orderPart, stockOrder, fitPart, spareValue, sellSpare, copySetup, orderFit, runJobs, doJob, cancelJobs,
     buyTransformer, setBreaker, runInfo, runPrice, buyRun, buyAts, throwLever, resetSide, busLen, busPrice, buyBusway, tapFor, tapRack, untapRack, resetTap, setLabel,
     pipeLen, pipePrice, buyPipe, serviceGear, fuelPrice, orderFuel };
 }

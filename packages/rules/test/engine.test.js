@@ -280,7 +280,7 @@ describe('spare parts and upgrades', () => {
     expect(HS.stockOrder(st, o.id)).toBe(true);
     expect(st.spares['cpu:1']).toBe(2);
     expect(HS.fitPart(st, d.id, 'cpu', 1)).toBe(true);
-    expect(d.buildLeft).toBe(HS.PART_SECS);                    // inside part: the server is down for a moment
+    expect(d.buildLeft || 0).toBe(0);                          // no wait and no downtime for any part
     expect(st.spares['cpu:0']).toBe(1);
     HS.orderPart(st, 'disk', 1, 1, 'garage'); run(st, HS.PART_DELIVERY + 16); st.orders.slice().forEach(x => HS.stockOrder(st, x.id));
     d.broken = false;
@@ -289,17 +289,35 @@ describe('spare parts and upgrades', () => {
     expect(HS.sellSpare(st, 'cpu:0', 1)).toBeGreaterThan(0);
   });
 
-  it('copies one server\'s setup to matching servers as queued jobs', () => {
+  it('copies one server\'s parts to every server in the rack, ordering what is missing and fitting it on delivery', () => {
     const { st, r } = wiredGarage();
     st.money = 1e6; st.level = 6; st.freeUnlock = true;
-    r.bays[0].parts.ram = 1;
+    const others = r.bays.filter((d, i) => d && i > 0), n = others.length;
+    r.bays[0].parts.ram = 1; st.spares['ram:1'] = 1; st.shelves = 0;   // no shelf room is needed for parts that go straight into servers
     const res = HS.copySetup(st, r.bays[0].id);
-    expect(res.jobs).toBe(3);
-    expect(st.orders[0].n).toBe(3);
-    run(st, HS.PART_DELIVERY + 1); HS.stockOrder(st, st.orders[0].id);
-    expect(HS.doJob(st, st.jobs[0].id)).toBe(true);
-    expect(st.jobs).toHaveLength(2);
-    expect(r.bays[1].parts.ram).toBe(1);
+    expect(res.jobs).toBe(n);
+    expect(res.fitted).toBe(1);                                // one was on the shelf: fitted at once
+    expect(res.waiting).toBe(n - 1);
+    expect(st.orders[0].n).toBe(n - 1);                        // the rest are ordered
+    run(st, HS.PART_DELIVERY + 1);
+    expect(others.every(d => d.parts.ram === 1)).toBe(true);   // fitted by themselves on delivery
+    expect(others.every(d => !(d.buildLeft > 0))).toBe(true);
+    expect(st.jobs).toHaveLength(0);
+    expect(st.orders).toHaveLength(0);
+  });
+
+  it('orders one part for one server and fits it on delivery, and skips what the company cannot pay for', () => {
+    const { st, r } = wiredGarage();
+    st.money = 1e6; st.level = 6; st.freeUnlock = true;
+    const d = r.bays[0];
+    expect(HS.orderFit(st, d.id, 'cpu', 1)).toBe(true);
+    expect(d.parts.cpu || 0).toBe(0);
+    run(st, HS.PART_DELIVERY + 1);
+    expect(d.parts.cpu).toBe(1);
+    st.money = 0;
+    const res = HS.copySetup(st, d.id);
+    expect(res.short).toBeGreaterThan(0);
+    expect(st.jobs).toHaveLength(0);
   });
 });
 

@@ -239,11 +239,11 @@ const siteSign = { mesh: null };
 function gfxHigh() { try { return gq() >= 1; } catch (e) { return false; } }
 function applySiteLook() {
   if (siteSign.mesh) scene.remove(siteSign.mesh);
-  const t = canvasTex(1024, 128, (g, w, h) => { g.fillStyle = '#23272c'; g.fillRect(0, 0, w, h); g.fillStyle = '#f3f6f9'; g.font = '700 70px "Chakra Petch", Inter'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(siteName(curSite).toUpperCase(), w / 2, h / 2 + 4); });
+  const t = canvasTex(1024, 128, (g, w, h) => { g.fillStyle = '#23272c'; g.fillRect(0, 0, w, h); g.fillStyle = '#f3f6f9'; g.font = '700 70px "Chakra Petch", Inter'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(((st && st.name ? st.name + ' · ' : '') + siteName(curSite)).toUpperCase().slice(0, 34), w / 2, h / 2 + 4, w - 40); }); siteSign.name = st && st.name;
   siteSign.mesh = new THREE.Mesh(new THREE.PlaneGeometry(5, 0.62), new THREE.MeshBasicMaterial({ map: t.tex })); siteSign.mesh.position.set(4, 3.6, ROOM.z - 0.17); siteSign.mesh.rotation.y = Math.PI; scene.add(siteSign.mesh);
   const hall = curSite === 'hall';
   floorMat.map = hall ? tileTex : concTex; floorMat.color.set(curSite === 'garage' ? '#b5ada4' : '#ffffff'); floorMat.needsUpdate = true;
-  wallMat.color.set({ garage: '#d8cfc4', warehouse: '#c9ccd0', hall: '#ffffff' }[curSite]);
+  wallMat.color.set({ garage: '#d8cfc4', warehouse: '#c9ccd0', hall: '#ffffff', edge: '#cfd6cf' }[curSite] || '#c9ccd0');
   roomLights.forEach(p => p.intensity = (curSite === 'garage' ? 15 : 22) * (gfxHigh() ? 0.5 : 1));
 }
 
@@ -548,7 +548,7 @@ function lookText(h) {
   if (h.kind === 'swslot') return `<b>Empty switch space</b> · ${swName(h.sw)} goes here, ports facing the back · ${K('E')} Open rack`;
   if (h.kind === 'gear') { const r = HSx.rack(st, h.rack), x = r && (r.gear || []).find(q => q.id === h.id); if (!x) return ''; const c = HSx.cat(x.model), fw = h.fw ? st.fws.find(f => f.id === x.id) : null;
     return `<b>${esc(c.name)}</b> · U${x.u}${HSx.uOf(x.model) > 1 ? ' to U' + (x.u + HSx.uOf(x.model) - 1) : ''} · ${fw ? (fw.broken ? red('failed') : HSx.fwPowered(st, fw) ? 'filtering traffic' : red('no power')) : x.broken ? red('failed') : r.hold ? amb('holding the rack · ' + Math.round(x.charge * 100) + '%') : 'charged ' + Math.round(x.charge * 100) + '%'}<br>${K('E')} Open rack`; }
-  if (h.kind === 'rack') { const r = HSx.rack(st, h.id); if (!r) return ''; const s = HSx.rackStatus(st, r); return `<b>Rack ${r.label}</b> · ${HSx.usedU(r) + 4}/42U used · ${r.temp.toFixed(0)}°C · ${(HSx.rackHeat(st, r)).toFixed(1)} kW heat${HSx.rackWrong(r) ? ' · ' + red('facing the hot aisle') : ''} · ${s ? amb(esc(s)) : grn('Online')}<br>${K('E')} Open rack`; }
+  if (h.kind === 'rack') { const r = HSx.rack(st, h.id); if (!r) return ''; const s = HSx.rackStatus(st, r); return `<b>${r.nick ? esc(r.nick) + ' · rack ' + r.label : 'Rack ' + r.label}</b> · ${HSx.usedU(r) + 4}/42U used · ${r.temp.toFixed(0)}°C · ${(HSx.rackHeat(st, r)).toFixed(1)} kW heat${HSx.rackWrong(r) ? ' · ' + red('facing the hot aisle') : ''} · ${s ? amb(esc(s)) : grn('Online')}<br>${K('E')} Open rack`; }
   if (h.kind === 'slot' && readyKit()) return `Empty slot ${h.zone}${h.slot + 1} · ${K('E')} <b>Unpack ordered rack kit here</b>`;
   if (h.kind === 'slot') return `Empty slot ${h.zone}${h.slot + 1} · arrow = front faces the cold aisle · ${K('E')} Place rack (${money(HSx.cat('rack1').price)})`;
   if (h.kind === 'floor') { const z = zoneOf(h.zone); return `<b>Buy floor space</b> · ${z.name} grows to ${HSx.zoneSlots(st, z.id) + HSx.FLOOR_STEP} of ${z.max} rack slots · ${K('E')} Buy (${money(HSx.floorPrice(st, z.id))})`; }
@@ -716,7 +716,7 @@ function rackHTML(rid) {
   const topU = { 42: r.tor ? ['ToR A', '#8fb4ff'] : null, 41: ['Cable manager', '#6b7686'], 40: r.torB ? ['ToR B', '#8fb4ff'] : null, 39: r.mgmt ? ['Management', '#b88cff'] : null };
   // the rack door on the left: every device is a button as tall as its rack units; tap one to see only that device
   const devBad = d => d.broken || d.hung ? 2 : d.setup === false || d.buildLeft > 0 || !((d.links || []).some(Boolean) || d.legacyNet) || d.off ? 1 : 0;
-  const keys = ['power', 'cool', 'air', 'add', 'task', 'swA', 'swB', 'swM'].concat(r.bays.filter(Boolean).map(d => 'dev:' + d.id), (r.gear || []).map(x => 'gear:' + x.id));
+  const keys = ['power', 'cool', 'air', 'add', 'task', 'look', 'swA', 'swB', 'swM'].concat(r.bays.filter(Boolean).map(d => 'dev:' + d.id), (r.gear || []).map(x => 'gear:' + x.id));
   let sel = rackSel[rid]; if (!keys.includes(sel)) { const devs = r.bays.filter(Boolean), worst = devs.slice().sort((a, b) => devBad(b) - devBad(a))[0]; sel = !r.tor ? 'swA' : worst ? 'dev:' + worst.id : 'add'; rackSel[rid] = sel; }
   // on the rack picture a server shows its size and who it serves, so you can read the whole rack without opening anything
   const devLabel = d => { const sp = HSx.spec(d), cu = d.assign && d.assign !== 'agent' ? st.customers.find(x => x.id === d.assign.cust) : null;
@@ -751,6 +751,7 @@ function rackHTML(rid) {
   const chips = chip('power', sel === 'power', 'Power', live.length === 2 ? `A and B live · ${kwNow} kW` : live.length ? `Strip ${live[0] ? 'B' : 'A'} only · ${kwNow} kW` : 'No power', live.length === 2 ? 0 : live.length ? 1 : 2)
     + chip('cool', sel === 'cool', 'Cooling', cool ? `${heat.toFixed(1)} kW heat · ${r.temp.toFixed(1)}°C` : 'Not connected', !cool ? 2 : heat > cc.dens || !cool.pipe ? 1 : 0)
     + chip('air', sel === 'air', 'Airflow', wrong ? 'Faces the hot aisle' : airBad ? 'Blanking panels missing' : 'Good', airBad)
+    + chip('look', sel === 'look', 'Look', r.nick ? esc(r.nick) : r.paint ? r.paint[0].toUpperCase() + r.paint.slice(1) + ' paint' : 'Paint and name', 0)
     + chip('swA', netSel, 'Network', r.tor ? `Uplink ${(r.gbps || 0).toFixed(2)} of ${r.link || 0} Gbps` : 'No switch yet', !r.tor || !r.link ? 2 : 0);
   let pane;
   if (sel === 'power') pane = `<h3>Power · overhead busway and tap boxes</h3>${sideCard('A', 0)}${sideCard('B', 1)}<p class="sub">${st.failover === 'share' ? 'Failover: load sharing.' : 'Failover: backup on standby.'}</p>`;
@@ -758,10 +759,14 @@ function rackHTML(rid) {
   else if (sel === 'air') pane = `<h3>Airflow</h3><p>${wrong ? red('Front faces the hot aisle: +40% heat.') : grn('Front faces the cold aisle.')} ${r.blanks ? 'Blanking panels fitted.' : empty && empty < HSx.RACK_U ? amb(`${empty}U open leaks hot air (+${Math.round(40 * empty / HSx.RACK_U)}% heat).`) : ''} ${st.contain[r.zone] ? 'Aisle contained (-23% heat).' : ''}</p><div class="row"><button data-turn>Turn rack around ${money(100)}</button>${!r.blanks ? `<button class="pri" data-blanks>Fit blanking panels ${money(HSx.BLANK_PRICE)}</button>` : ''}</div>`;
   else if (netSel) pane = `<div class="tabs" role="tablist" style="margin-bottom:10px">${[['swA', 'ToR A · primary'], ['swB', 'ToR B · backup'], ['swM', 'Management']].map(([k, l]) => `<button role="tab" aria-selected="${sel === k}" data-rsel="${k}">${l}</button>`).join('')}<span style="flex:1"></span><button data-patchall>Patch every server</button></div>${swCard(sel.slice(2))}<p class="sub" style="margin-top:8px">Every cable is at the back. Even jacks go to ToR A, odd jacks to ToR B, or plug any jack into any port by hand: walk behind the rack, aim at a jack and press E.</p>`;
   else if (sel === 'add') pane = addCard;
+  else if (sel === 'look') pane = `<h3>Paint and name</h3><p class="sub">Purely for looks. Paint shows on the rack's side panels and roof, and the name floats above it for the whole crew.</p>
+    <div class="row" style="flex-wrap:wrap"><b>Paint</b>${Object.entries(HSx.PAINTS).map(([k, c]) => `<button data-paint="${r.id}:${k}" aria-label="${k}" aria-pressed="${(r.paint || 'none') === k}" style="min-width:44px;${c ? `background:${c};color:${k === 'yellow' || k === 'white' ? '#111' : '#fff'}` : ''};${(r.paint || 'none') === k ? 'outline:2px solid var(--cy)' : ''}">${k === 'none' ? 'None' : k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>
+    <div class="row" style="margin-top:10px"><label for="rkNick"><b>Name</b></label><input id="rkNick" maxlength="14" value="${esc(r.nick || '')}" placeholder="${esc(r.label)}" style="width:180px"><button class="pri" data-nick="${r.id}">Save name</button></div>
+    <div class="row" style="margin-top:10px"><label for="znName"><b>Row name</b></label><input id="znName" maxlength="20" value="${esc((st.zoneNames || {})[r.zone] || '')}" placeholder="${esc(zoneOf(r.zone).name)}" style="width:180px"><button data-zname="${r.zone}">Save row name</button></div>`;
   else if (sel === 'task') pane = taskCard;
   else if (sel.startsWith('gear:')) pane = (gearHtml[sel.slice(5)] || '').replace('<details class="bay"', '<details class="bay one" open');
   else pane = (bayList[r.bays.findIndex(d => d && 'dev:' + d.id === sel)] || '').replace('<details class="bay"', '<details class="bay one" open');
-  return `<div class="rk"><div class="rkelev"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0;font-size:20px">Rack ${esc(r.label)}</h2>${s ? '<span class="tag no">' + esc(s) + '</span>' : '<span class="tag ok">Online</span>'}</div>${elev}<div style="color:var(--mut);font-size:12px;margin-top:4px">${HSx.usedU(r) + 4} of 42U used</div></div>
+  return `<div class="rk"><div class="rkelev"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0;font-size:20px">${r.nick ? esc(r.nick) + ' <span style="color:var(--mut);font-size:13px">' + esc(r.label) + '</span>' : 'Rack ' + esc(r.label)}</h2>${s ? '<span class="tag no">' + esc(s) + '</span>' : '<span class="tag ok">Online</span>'}</div>${elev}<div style="color:var(--mut);font-size:12px;margin-top:4px">${HSx.usedU(r) + 4} of 42U used</div></div>
   <div class="rkmain"><div class="row" style="align-items:stretch">${chips}<button data-close>Close</button></div><div class="rkpane">${pane}</div>
   <div class="row"><button class="${sel === 'add' ? '' : 'pri'}" data-rsel="add">Add a device</button>${newN ? `<button class="pri" data-setupall>Set up ${newN} new server${newN > 1 ? 's' : ''}</button>` : ''}<button data-auto>Auto-route idle servers</button><button data-compact>Close the gaps</button><button data-rsel="task">Ask a crewmate${rTasks.length ? ' (' + rTasks.length + ')' : ''}</button></div></div></div>`;
 }
@@ -894,7 +899,7 @@ function tabletHTML(tab) {
   else if (tab === 'small') body = `<p class="sub">Tiny walk-in contracts at a fixed price. Tap Sign and they are yours. One small server is enough for most of them.</p><div class="grid">${smallCards() || '<p class="sub">None right now. A new one walks in every minute or two.</p>'}</div>`;
   else if (tab === 'customers') {
     const signed = st.customers.map(cu => { const p = slaPct(cu), left = Math.max(0, HSx.SLA_TERM - cu.sla.totT), grace = st.t < cu.sla.start;
-      return `<div class="card"><h3>${esc(cu.name)} <span class="tag">${siteName(cu.site)}</span></h3><p>${money((cu.rate || 0) * 60)}/min${cu.reqs.some(r => r.open) ? ' · <span style="color:#ffb020">' + cu.reqs.filter(r => r.open).length * 25 + '% penalty</span>' : ''}</p>
+      return `<div class="card"><h3>${esc(cu.name)} <span class="tag">${siteName(cu.site)}</span>${kindTag(cu.kind)}</h3>${kindLine(cu)}<p>${money((cu.rate || 0) * 60)}/min${cu.reqs.some(r => r.open) ? ' · <span style="color:#ffb020">' + cu.reqs.filter(r => r.open).length * 25 + '% penalty</span>' : ''}</p>
       <p><b>SLA ${cu.sla.target}%</b> · ${grace ? 'starts in ' + (cu.sla.start - st.t) + 's (setup time)' : `this term ${p.toFixed(2)}% ${p >= cu.sla.target ? grn('on track') : red('at risk')} · ${Math.ceil(left / 60)} min left`} · renewed ${cu.sla.renewals}x${cu.sla.misses ? ' · ' + red(cu.sla.misses + ' miss') : ''}</p>
       ${cu.apps.map((a, i) => `<div style="margin:6px 0">${shapeSVG(a.type)} <b>App ${i}</b> ${HSx.APPS[a.type].name} <span style="color:var(--mut);font-size:12px">${a.delivered.toLocaleString()} / ${a.need.toLocaleString()}${a.type === 'S' ? ' TB' : ' IOPS'} · load ${Math.round((a.util || 0) * 100)}%</span>${bar(a.delivered, a.need, a.ok ? HSx.APPS[a.type].color : '#ff5767')}</div>`).join('')}
       ${cu.grow ? growCard(cu) : ''}${cu.wasSmall ? '<span class="tag ok">Grew from a small job</span> ' : ''}${cu.grown ? `<span class="tag ok">Grown ${cu.grown}x</span> ` : ''}
@@ -916,15 +921,15 @@ function tabletHTML(tab) {
       const goals = HSx.siteGoals(st, si.id);
       return `<div class="card" style="${si.id === curSite ? 'border-color:var(--cy)' : ''}"><h3>${si.name}${si.id === curSite ? ' <span class="tag ok">You are here</span>' : ''}</h3>
       ${S.open ? `<p>${on}/${racks.length} racks online · ${cus.length} customers · ${money(cus.reduce((a, c) => a + (c.rate || 0), 0) * 60)}/min · PUE ${(S.pue || 0).toFixed(2)}${alerts ? ` · <span style="color:#ff8a96">${alerts} alert${alerts > 1 ? 's' : ''}</span>` : ''}</p>
-        <p>Fiber backbone: ${S.fiber ? (S.fiber > 1 ? 'A + B' : 'A only') : 'none'} ${S.fiber < 2 ? `<button data-fiber="${si.id}">Light ${S.fiber ? 'B' : 'A'} link ${money(HSx.FIBER_PRICE)}</button>` : ''}</p>
+        ${si.far ? `<p>Far site in another city: a ${si.drive} second drive, no fiber backbone, and customers here pay ${Math.round((si.premium - 1) * 100)}% more.</p>` : ''}<p style="${si.far ? 'display:none' : ''}">Fiber backbone: ${S.fiber ? (S.fiber > 1 ? 'A + B' : 'A only') : 'none'} ${S.fiber < 2 ? `<button data-fiber="${si.id}">Light ${S.fiber ? 'B' : 'A'} link ${money(HSx.FIBER_PRICE)}</button>` : ''}</p>
         ${si.id !== curSite ? `<button class="pri" data-drive="${si.id}">Drive here</button>` : ''}` :
-        `<p>Unlock goals:</p>${goals.map(g => `<div style="font-size:13px;margin:3px 0">${g.ok ? '<span class="tag ok">Done</span>' : '<span class="tag no">Not yet</span>'} ${esc(g.label)}</div>`).join('')}
+        `${si.far ? `<p class="sub">A small site in another city. Local customers pay ${Math.round((si.premium - 1) * 100)}% more, but it is a ${si.drive} second drive and it cannot join the fiber backbone, so it needs its own servers and a technician.</p>` : ''}<p>Unlock goals:</p>${goals.map(g => `<div style="font-size:13px;margin:3px 0">${g.ok ? '<span class="tag ok">Done</span>' : '<span class="tag no">Not yet</span>'} ${esc(g.label)}</div>`).join('')}
         <button class="pri" style="margin-top:8px" data-site="${si.id}" ${goals.every(g => g.ok) ? '' : 'disabled'}>Open site ${money(si.price)}</button>`}</div>`; }).join('')}</div>`;
   } else if (tab === 'shop') body = shopTab();
   else if (tab === 'rfp') body = rfpTab();
   else if (tab === 'pager') body = pagerTab();
   else if (tab === 'market') body = marketTab();
-  else if (tab === 'crew') body = crewTab();
+  else if (tab === 'crew') body = `<div class="card" style="margin-bottom:12px"><h3>Company name</h3><div class="row"><input id="coName" maxlength="40" value="${esc(st.name || '')}" aria-label="Company name" style="width:260px"><button data-coname="1">Rename</button></div><p class="sub" style="margin:6px 0 0">Shown on the sign at every site.</p></div>` + crewTab();
   else if (tab === 'agent') {
     let gpu = 0; st.racks.forEach(r => { if (HSx.rackStatus(st, r)) return; r.bays.forEach(d => { if (d && !d.broken && d.assign === 'agent') gpu += HSx.spec(d).iops; }); });
     body = `<p class="sub">Route Tensor Nodes to Agent Ops in a rack, then launch AI products. GPUs run near 100% load while a build runs, so watch heat. GPU pool: <b>${gpu.toLocaleString()}</b> IOPS.</p>
@@ -1231,6 +1236,10 @@ function bindPanel() {
   on('[data-site]', b => { const id = b.dataset.site; const si = HSx.SITES.find(x => x.id === id); approve(si.price, si.name, act(() => HSx.openSite(st, id) || toast('Finish the goals first', 'warn'))); });
   on('[data-fiber]', b => act(() => HSx.buyFiber(st, b.dataset.fiber) || toast('Not enough money', 'bad'))());
   on('[data-drive]', b => { closePanel(); drive(b.dataset.drive); });
+  on('[data-paint]', b => act(() => { const [id, c] = b.dataset.paint.split(':'); HSx.paintRack(st, id, c); })());
+  on('[data-nick]', b => act(() => { HSx.nameRack(st, b.dataset.nick, $('rkNick').value); toast('Rack name saved', 'good'); })());
+  on('[data-zname]', b => act(() => { HSx.nameZone(st, b.dataset.zname, $('znName').value); toast('Row name saved', 'good'); })());
+  on('[data-coname]', () => act(() => { HSx.renameCompany(st, $('coName').value) || toast('Type a name first', 'warn'); })());
   on('[data-subnet]', b => act(() => { const [c, i] = b.dataset.subnet.split(':'); const cu = st.customers.find(x => x.id === c); const a = cu.apps[+i];
     if (pro()) { const v = +$('pv-' + b.dataset.subnet.replace(':', '-')).value, net = $('pn-' + b.dataset.subnet.replace(':', '-')).value.trim();
       const used = []; st.customers.forEach(x => x.apps.forEach(y => { if (y.srcVlan) used.push(y.srcVlan, y.srcNet); y.vlan && used.push(y.vlan); }));
@@ -1311,11 +1320,12 @@ const pro = () => !!(st && st.pro);
 // buy until Finance approves it. The action proxy at the top sends it with this price attached.
 function approve(price, what, fn) { approvalCtx = { price, what }; try { fn(); } finally { approvalCtx = null; } }
 function drive(to) {
+  const far = [to, curSite].some(x => (HSx.SITES.find(q => q.id === x) || {}).far), secs = far ? (HSx.SITES.find(q => q.far) || {}).drive || 12 : 3;
   const ov = $('game-mini'); uiOpen = true; miniOpen = true; if (locked) document.exitPointerLock();
-  $('miniBody').innerHTML = `<h2>Driving to ${esc(siteName(to))}</h2><p class="sub">Your other sites keep running. Alerts from them still show in your feed.</p><div class="bar" style="height:12px"><i id="drv" style="width:0%;background:var(--cy);transition:width ${reduce.matches ? 0.8 : 2.8}s linear"></i></div>`;
+  $('miniBody').innerHTML = `<h2>Driving to ${esc(siteName(to))}</h2><p class="sub">${far ? `It is in another city, so this is a ${secs} second drive. ` : ''}Your other sites keep running. Alerts from them still show in your feed.</p><div class="bar" style="height:12px"><i id="drv" style="width:0%;background:var(--cy);transition:width ${reduce.matches ? 0.8 : secs - 0.2}s linear"></i></div>`;
   ov.classList.add('show'); requestAnimationFrame(() => requestAnimationFrame(() => $('drv').style.width = '100%'));
   setTimeout(() => { curSite = to; resetWorld(); applySiteLook(); P.pos.set(VANPOS.x + 2.2, 1.7, VANPOS.z - 1.5); P.yaw = 0.4; P.pitch = -0.05;
-    syncScene(); applyView(); drawWall(); ov.classList.remove('show'); uiOpen = false; miniOpen = false; relockSoon(); toast('Arrived at ' + siteName(to), 'good'); }, reduce.matches ? 900 : 3000);
+    syncScene(); applyView(); drawWall(); ov.classList.remove('show'); uiOpen = false; miniOpen = false; relockSoon(); toast('Arrived at ' + siteName(to), 'good'); }, reduce.matches ? 900 : secs * 1000);
 }
 
 // ---------- catch-the-green mini game (network reboot / boost) ----------
@@ -1378,11 +1388,16 @@ function smallCards() {
     <p>SLA ${f.sla}% · about ${money(f.apps.reduce((a, [t, n]) => a + (t === 'S' ? 0 : n / 1000 * 0.8), 0) * f.pay * 60)}/min · fixed price · offer ends in ${Math.ceil(Math.max(0, f.expires - st.t) / 60)} min</p>
     <div class="row">${sites.length > 1 ? `<select id="jsite${f.id}" aria-label="Site">${sites.map(s => `<option value="${s.id}" ${s.id === curSite ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}<button class="pri" data-small="${f.id}">Sign</button></div></div>`).join('');
 }
+const KIND_COL = { game: '#9b5cf0', ai: '#ff3fb4', stream: '#f2a400' };
+const kindTag = k => k && HSx.KINDS[k] ? ` <span class="tag" style="border-color:${KIND_COL[k]};color:${KIND_COL[k]}">${HSx.KINDS[k].name}</span>` : '';
+// when the next busy spell hits a customer with its own rhythm
+function kindLine(cu) { if (!cu.kind) return ''; const e = HSx.nextEvent(st, cu); if (!e) return ''; const nm = HSx.EV_NAME[e.kind] || 'busy spell';
+  return `<p style="margin:2px 0;font-size:13px">${e.live ? amb(`${nm} is live now: x${e.mul} traffic for ${fmtSecs(Math.max(0, e.at + e.dur - st.t))} more`) : `Next ${nm}: x${e.mul} traffic in <b>${fmtSecs(Math.max(0, e.at - st.t))}</b> for ${fmtSecs(e.dur)}`}</p>`; }
 function rfpTab() {
   const open = st.rfps || [], rv = st.rival || { name: HSx.RIVAL, rep: 20, wins: 0 };
   const sites = HSx.SITES.filter(s => st.sites[s.id].open);
   const cards = open.map(f => { const left = Math.max(0, f.expires - st.t), locked = st.rep < f.rep;
-    return `<div class="card${locked ? ' lockcard' : ''}"><h3>${esc(f.name)}</h3><p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
+    return `<div class="card${locked ? ' lockcard' : ''}"><h3>${esc(f.name)}${kindTag(f.kind)}</h3>${f.kind ? `<p class="sub" style="margin:0 0 4px">${esc(HSx.KINDS[f.kind].note)} Pays ${Math.round((HSx.KINDS[f.kind].pay - 1) * 100)}% over a normal contract.</p>` : ''}<p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
       <p>SLA ${f.sla}% · about ${money(f.apps.reduce((a, [t, n]) => a + (t === 'S' ? 0 : n / 1000 * 0.8), 0) * f.pay * 60)}/min at list price · ${f.reqs.length ? f.reqs.length + ' later request' + (f.reqs.length > 1 ? 's' : '') + ' · ' : ''}closes in ${Math.ceil(left / 60)} min${locked ? ' · ' + red('needs reputation ' + f.rep) : ''}</p>
       <div class="row"><label class="tag" for="bid${f.id}">Your price</label><select id="bid${f.id}">${[0.8, 0.9, 1, 1.1, 1.25, 1.4].map(b => `<option value="${b}" ${b === 1 ? 'selected' : ''}>x${b.toFixed(2)} ${b < 1 ? '(under list)' : b > 1 ? '(over list)' : '(list)'}</option>`).join('')}</select>
       ${sites.length > 1 ? `<select id="bsite${f.id}" aria-label="Site">${sites.map(s => `<option value="${s.id}" ${s.id === curSite ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}
@@ -1961,7 +1976,7 @@ function drawTasks() {
   Object.values(want).forEach(t => { if (taskMarks[t.id]) return; const r = HSx.rack(st, t.rack), s = label((String(t.id).startsWith('drill') ? 'DRILL · ' : 'JOB · ') + t.text.slice(0, 22), String(t.id).startsWith('drill') ? '#ff5767' : taskMine(t) ? '#ffb020' : '#8fa3bd', 420, 64, 26); s.position.copy(rackPoint(r, [0, 2.3 + 0.2 * (Object.keys(taskMarks).filter(k => want[k] && want[k].rack === t.rack).length), 0])); s.scale.set(1.05, 0.16, 1); scene.add(s); taskMarks[t.id] = s; });
 }
 function hud() {
-  drawTasks();
+  drawTasks(); if (siteSign.mesh && st && siteSign.name !== st.name) applySiteLook();
   $('sMoney').textContent = money(st.money); $('sInc').textContent = (st.lastNet >= 0 ? '+' : '') + money((st.lastNet || 0) * 60) + '/min net';
   if (!careerOn) return;
   $('sLvl').textContent = 'Level ' + st.level + ' · ' + Math.floor(st.sp || 0).toLocaleString() + ' XP'; const lo = HSx.LEVEL_XP[st.level], hi = HSx.LEVEL_XP[st.level + 1] || lo + 1; $('sXp').style.width = Math.min(100, (st.xp - lo) / (hi - lo) * 100) + '%';

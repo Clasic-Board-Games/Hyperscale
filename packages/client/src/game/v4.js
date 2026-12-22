@@ -50,7 +50,7 @@ export function installV4(C) {
   const bayU = i => 1 + i;   // r.bays[i] sits with its bottom edge at U(i+1)
   function rackSig(r) {
     const st = S(), sw = s => (s ? s.model + (s.broken ? 'x' : '') + s.ports.map(p => (p ? 1 : 0)).join('') + JSON.stringify(s.up || s.wired) : '-');
-    return [r.model, r.face, r.blanks, sw(r.tor), sw(r.torB), sw(r.mgmt), r.feeds.join(), [0, 1].map(i => (HSx.feedLive(st, r, i) ? 1 : 0)).join(''), JSON.stringify(r.taps || {}),
+    return [r.model, r.face, r.blanks, r.paint || '', r.nick || '', sw(r.tor), sw(r.torB), sw(r.mgmt), r.feeds.join(), [0, 1].map(i => (HSx.feedLive(st, r, i) ? 1 : 0)).join(''), JSON.stringify(r.taps || {}),
       r.bays.map(d => (d ? d.model + (d.broken ? 'x' : '') + (d.buildLeft > 0 ? 'b' : '') + (d.hung ? 'h' : '') + (d.off ? 'o' : '') + (d.setup === false ? 's' : '') + d.psu + JSON.stringify(d.links || 0) + (d.mg ?? '_') + (d.parts.nic || 0) + (HSx.targetsOf(d).length ? 'a' : 'i') : '_')).join(','),
       JSON.stringify((r.gear || []).map(x => [x.id, x.u, x.broken ? 1 : 0, (st.fws.find(f => f.id === x.id) || {}).broken ? 1 : 0])), r.hold ? 'H' : '', HSx.rackStatus(st, r) ? 0 : 1, r.hot ? 'h' : '', C.pulled() && r.bays.some(d => d && d.id === C.pulled()) ? 'P' + C.pulled() : ''].join('|');
   }
@@ -140,7 +140,11 @@ export function installV4(C) {
     // status bar on the roof edge, soft shadow, floating label
     const top = C.box(0.2, 0.012, 0.03, C.led(r.hot ? '#ff3344' : online ? '#33ff77' : '#ffb020'), 0, H + 0.006, D / 2 - 0.05, g); top.userData.glow = 2; top.userData.skip = true;
     const cs = C.plane(W + 0.5, D + 0.5, C.M.contact, 0, 0.006, 0, g); cs.rotation.x = -Math.PI / 2; cs.userData.skip = true;
-    const lab = C.label(r.label, online ? '#7ad7a0' : '#ffcf73', 160, 56, 30); lab.position.set(0, H + 0.25, D / 2 - 0.1); lab.scale.set(0.34, 0.12, 1); g.add(lab);
+    const wide = r.nick && r.nick.length > 5, lab = C.label(r.nick || r.label, online ? '#7ad7a0' : '#ffcf73', wide ? 360 : 160, 56, 30); lab.position.set(0, H + 0.25, D / 2 - 0.1); lab.scale.set(wide ? 0.76 : 0.34, 0.12, 1); g.add(lab);
+    // crew paint: side panels, roof and a stripe over the door
+    if (r.paint && HSx.PAINTS[r.paint]) { const pm = paint(HSx.PAINTS[r.paint], { roughness: 0.45, metalness: 0.2 });
+      [-1, 1].forEach(sx => { C.box(0.006, H - 0.12, D - 0.12, pm, sx * (W / 2 + 0.004), H / 2, 0, g).userData.skip = true; });
+      C.box(W - 0.04, 0.006, D - 0.1, pm, 0, H + 0.004, 0, g).userData.skip = true; C.box(W - 0.02, 0.05, 0.008, pm, 0, H - 0.035, D / 2 + 0.006, g).userData.skip = true; }
     // far version: once you walk away the insides are swapped for a few flat boxes (the cabinet itself stays)
     const keep = new Set([top, cs, lab]), detail = g.children.filter(c => !keep.has(c) && !c.userData.hit);
     scene.add(g); C.fxRack(r, g);
@@ -186,7 +190,7 @@ export function installV4(C) {
 
   // ---------------------------------------------------------------- plant (indoors and in the yard)
   const X0 = -C.ROOM.x, DOOR = { z0: 10.45, z1: 11.75, h: 2.25 };
-  const YARD_Z0 = { garage: -5, warehouse: -9, hall: -11.5 }, YARD_X0 = X0 - 13.5;
+  const YARD_Z0 = { garage: -5, warehouse: -9, hall: -11.5, edge: -6 }, YARD_X0 = X0 - 13.5;
   const rank = (x, kind) => S().infra.filter(q => q.site === x.site && q.kind === kind).indexOf(x);
   const TXPOS = { A: new THREE.Vector3(X0 - 2.3, 0, 3.4), B: new THREE.Vector3(X0 - 2.3, 0, 0.4) }, SWGPOS = { A: new THREE.Vector3(X0 - 0.95, 0, 8.3), B: new THREE.Vector3(X0 - 0.95, 0, 5.9) };
   const TANKPOS = new THREE.Vector3(X0 - 2.6, 0, -2.8), BENCHPOS = new THREE.Vector3(3.6, 0, 11.0), MGMTPOS = new THREE.Vector3(9.7, 0, -10.75), TOTEPOS = new THREE.Vector3(C.VANPOS.x + 3.1, 0, 10.2);

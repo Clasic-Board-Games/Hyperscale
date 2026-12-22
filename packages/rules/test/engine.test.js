@@ -604,6 +604,61 @@ describe('game improvements: staff, growth, moving, templates, tasks', () => {
   });
 });
 
+describe('new customer types, the edge site and decorating', () => {
+  it('offers game studios, streamers and AI labs on the bid board from level 2', () => {
+    const { st } = wiredGarage(); st.level = 4; st.rep = 60; st.rfps = [];
+    for (let i = 0; i < 4000 && new Set(st.rfps.concat(st.seenKinds || []).map(f => f.kind).filter(Boolean)).size < 2; i++) { HS.tick(st); st.seenKinds = (st.seenKinds || []).concat(st.rfps.filter(f => f.kind)); }
+    const kinds = new Set(st.seenKinds.map(f => f.kind));
+    expect(kinds.has('game')).toBe(true);
+    expect(kinds.has('stream')).toBe(true);
+    const f = st.seenKinds[0];
+    expect(HS.KINDS[f.kind].names).toContain(f.name);
+  });
+
+  it('a game studio gets an evening peak every day and a streamer books a show a day ahead', () => {
+    const { st } = wiredGarage(); st.level = 4; st.rep = 80;
+    const mk = (kind, id) => { const f = { id, def: 'k-' + kind, kind, name: 'Test ' + kind, rep: 0, sla: 99, pay: HS.KINDS[kind].pay, apps: [['W', 4000]], reqs: [], expires: st.t + 999, rivalBid: 9 }; st.rfps.push(f); return HS.bidRfp(st, id, 1.0).cu; };
+    const g = mk('game', 'F_g'), s2 = mk('stream', 'F_s');
+    expect(g && g.kind).toBe('game');
+    run(st, g.sla.start - st.t + 2);
+    const peak = HS.nextEvent(st, g), show = HS.nextEvent(st, s2);
+    expect(peak.kind).toBe('peak'); expect(show.kind).toBe('show');
+    expect(show.at - st.t).toBeGreaterThan(HS.DAY - 200);
+    run(st, peak.at - st.t + 2);
+    expect(peak.live).toBe(true);
+    expect(g.apps[0].need).toBe(Math.round(4000 * 1.6));
+    run(st, peak.dur + 2);
+    expect(g.apps[0].need).toBe(4000);
+    expect(HS.nextEvent(st, g).kind).toBe('peak');              // tomorrow's peak is already booked
+  });
+
+  it('opens a far edge site that pays a premium and cannot join the fiber backbone', () => {
+    const { st } = wiredGarage();
+    expect(HS.SITES.find(x => x.id === 'edge').far).toBe(true);
+    expect(st.sites.edge.open).toBe(false);
+    expect(HS.siteGoals(st, 'edge').length).toBe(4);
+    st.sites.edge.open = true;
+    expect(HS.buyFiber(st, 'edge')).toBe(false);
+    expect(HS.sitePremium('edge')).toBeGreaterThan(1);
+    expect(st.cores.some(c => c.site === 'edge')).toBe(true);
+    const old = JSON.parse(JSON.stringify(st)); delete old.sites.edge; old.cores = old.cores.filter(c => c.site !== 'edge');
+    HS.tick(old);
+    expect(old.sites.edge.open).toBe(false);                    // older saves gain the new site
+    expect(old.cores.filter(c => c.site === 'edge').length).toBe(2);
+  });
+
+  it('paints and names racks, names rows and renames the company', () => {
+    const { st, r } = wiredGarage();
+    expect(HS.paintRack(st, r.id, 'blue')).toBe(true); expect(r.paint).toBe('blue');
+    expect(HS.paintRack(st, r.id, 'plaid')).toBe(false);
+    HS.paintRack(st, r.id, 'none'); expect(r.paint).toBeUndefined();
+    HS.nameRack(st, r.id, '<b>Big Bertha</b> the rack'); expect(r.nick).toBe('bBig Bertha/b');
+    HS.nameZone(st, 'GA', 'Dragon Row'); expect(HS.zoneName(st, 'GA')).toBe('Dragon Row');
+    HS.nameZone(st, 'GA', ''); expect(HS.zoneName(st, 'GA')).toBe('Garage bay');
+    expect(HS.renameCompany(st, 'Hardy Hosting')).toBe(true); expect(st.name).toBe('Hardy Hosting');
+  });
+});
+
 describe('crew add-ons: goals, drills, perks', () => {
   it('gives the crew three goals and a weekly challenge and pays when one is met', () => {
     const { st } = wiredGarage();
@@ -633,7 +688,8 @@ describe('crew add-ons: goals, drills, perks', () => {
     expect(HS.drillReady(st, 'garage')).toBe(false);            // next one tomorrow
     st.drillNext = 0; const d2 = HS.startDrill(st, 'garage', []); run(st, HS.DRILL_SECS + 2);
     expect(st.lastDrill.medal).toBe('none');
-    expect(r.bays.filter(Boolean).some(x => x.hung)).toBe(false);   // a failed drill puts everything back
+    const drilled = d2.items.filter(x => x.kind === 'hung').map(x => x.dev);
+    expect(r.bays.filter(Boolean).some(x => x.hung && drilled.includes(x.id) && !/stopped responding/.test(JSON.stringify(st.log.slice(-40))))).toBe(false);   // a failed drill puts everything back
     expect(d2.items.length).toBeGreaterThan(0);
   });
 

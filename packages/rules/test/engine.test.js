@@ -615,22 +615,17 @@ describe('new customer types, the edge site and decorating', () => {
     expect(HS.KINDS[f.kind].names).toContain(f.name);
   });
 
-  it('a game studio gets an evening peak every day and a streamer books a show a day ahead', () => {
+  it('special customers have steady traffic, and surges booked by an older save are cancelled', () => {
     const { st } = wiredGarage(); st.level = 4; st.rep = 80;
-    const mk = (kind, id) => { const f = { id, def: 'k-' + kind, kind, name: 'Test ' + kind, rep: 0, sla: 99, pay: HS.KINDS[kind].pay, apps: [['W', 4000]], reqs: [], expires: st.t + 999, rivalBid: 9 }; st.rfps.push(f); return HS.bidRfp(st, id, 1.0).cu; };
-    const g = mk('game', 'F_g'), s2 = mk('stream', 'F_s');
-    expect(g && g.kind).toBe('game');
-    g.poachRest = s2.poachRest = 1e12;                          // nobody serves them in this test, so keep the rival away
-    run(st, g.sla.start - st.t + 2);
-    const peak = HS.nextEvent(st, g), show = HS.nextEvent(st, s2);
-    expect(peak.kind).toBe('peak'); expect(show.kind).toBe('show');
-    expect(show.at - st.t).toBeGreaterThan(HS.DAY - 200);
-    run(st, peak.at - st.t + 2);
-    expect(peak.live).toBe(true);
-    expect(g.apps[0].need).toBe(Math.round(4000 * 1.6));
-    run(st, peak.dur + 2);
+    st.rfps.push({ id: 'F_g', def: 'k-game', kind: 'game', name: 'Test game', rep: 0, sla: 99, pay: HS.KINDS.game.pay, apps: [['W', 4000]], reqs: [], expires: st.t + 999, rivalBid: 9 });
+    const g = HS.bidRfp(st, 'F_g', 1.0).cu; g.poachRest = 1e12;
+    run(st, g.sla.start - st.t + HS.DAY + 5);
+    expect(st.traffic.some(e => e.own)).toBe(false);            // no peaks, bursts or shows are booked
     expect(g.apps[0].need).toBe(4000);
-    expect(HS.nextEvent(st, g).kind).toBe('peak');              // tomorrow's peak is already booked
+    st.traffic.push({ id: 'V_old', kind: 'show', cust: g.id, app: 0, own: true, at: st.t - 5, dur: 150, mul: 3, live: true, base: 4000 }); g.apps[0].need = 12000;
+    HS.tick(st);
+    expect(st.traffic.some(e => e.own)).toBe(false);
+    expect(g.apps[0].need).toBe(4000);                          // demand goes back to normal
   });
 
   it('opens a far edge site that pays a premium and cannot join the fiber backbone', () => {

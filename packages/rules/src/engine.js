@@ -1531,23 +1531,21 @@ const root = {};
 
   // ---- customer types with their own rhythm: game studios peak every evening, AI labs run short heavy bursts, streamers book live shows ----
   const KINDS = {
-    game:   { name: 'Game studio', note: 'Players pile in every evening: x1.6 from 18:00 to 23:00.', pay: 1.2, app: 'W', names: ['Pixel Forge', 'Dragon Byte Games', 'Lucky Loot Studio', 'Turbo Turtle Games', 'Mighty Meeple'] },
-    ai:     { name: 'AI lab', note: 'Training runs hit in short heavy bursts: x2.5 for 90 s, with a one minute warning.', pay: 1.35, app: 'G', names: ['Neuron Noodle Labs', 'Deep Dish AI', 'Tensor Toast', 'Gradient Goose', 'Synapse Soup'] },
-    stream: { name: 'Streaming service', note: 'Books a live show a day ahead: x3 for 2.5 min, with a big bonus if you keep up.', pay: 1.15, app: 'W', names: ['Couch Concerts', 'Popcorn Live', 'Big Match TV', 'Midnight Marathon', 'Front Row Now'] },
+    game:   { name: 'Game studio', note: 'Players around the clock, steady traffic.', pay: 1.05, app: 'W', names: ['Pixel Forge', 'Dragon Byte Games', 'Lucky Loot Studio', 'Turbo Turtle Games', 'Mighty Meeple'] },
+    ai:     { name: 'AI lab', note: 'Training jobs that run day and night at a steady load.', pay: 1.05, app: 'G', names: ['Neuron Noodle Labs', 'Deep Dish AI', 'Tensor Toast', 'Gradient Goose', 'Synapse Soup'] },
+    stream: { name: 'Streaming service', note: 'Video on demand with steady traffic.', pay: 1.05, app: 'W', names: ['Couch Concerts', 'Popcorn Live', 'Big Match TV', 'Midnight Marathon', 'Front Row Now'] },
   };
   const EV_NAME = { viral: 'viral spike', launch: 'product launch', peak: 'evening peak', burst: 'training burst', show: 'live show' }, EV_BONUS = { peak: 0.2, burst: 0.5, show: 2 };
   function specialKind(st, n) { if (st.level < 2 || n % 3 !== 0) return null; const k = ['game', 'stream', 'ai'][(n / 3) % 3]; return k === 'ai' && !unlocked(st, 'gpu1') ? 'game' : k; }
   function specialRfp(st, kind, n, scale, R) { const K = KINDS[kind], need = Math.round((kind === 'ai' ? 16000 : 20000) * scale * (1 + st.level * 0.15) / 1000) * 1000;
     return { id: sid(st, 'F'), def: 'k-' + kind, kind, name: K.names[Math.floor(n / 3) % K.names.length], rep: Math.min(60, Math.max(0, Math.round(st.rep * 0.6))), sla: kind === 'stream' ? 99.9 : 99, pay: K.pay, apps: [[K.app, need]], reqs: [], expires: st.t + RFP_LIFE, rivalBid: +(0.85 + R() * 0.3).toFixed(2) }; }
   // keep one upcoming event booked for every customer of a special type
+  // Cade 2026-12-22: the surges (evening peaks, training bursts, live shows) made the start too hard, so these
+  // customers now have steady traffic. Any surge an older save already booked is cancelled and its demand put back.
   function tickKinds(st) {
-    st.customers.forEach(cu => { if (!cu.kind || !KINDS[cu.kind] || st.t < cu.sla.start) return; const mine = st.traffic.filter(e => e.cust === cu.id && e.own && !e.done);
-      mine.forEach(e => { if (e.kind === 'burst' && !e.live && e.at - st.t === 60) say(st, `${cu.name} starts a training burst in 1 minute: x${e.mul} for ${e.dur} s`, 'warn'); });
-      if (mine.length) return; let ev;
-      if (cu.kind === 'game') { const hr = DAY / 24, h = hourOf(st), wait = ((18 - h + 24) % 24) * hr; ev = { kind: 'peak', at: st.t + Math.max(5, Math.round(wait)), dur: Math.round(5 * hr), mul: 1.6 }; }
-      else if (cu.kind === 'ai') ev = { kind: 'burst', at: st.t + 200 + (cu.n * 37 + st.t) % 160, dur: 90, mul: 2.5 };
-      else { ev = { kind: 'show', at: st.t + DAY, dur: 150, mul: 3 }; say(st, `${cu.name} booked a live show for tomorrow at this time: x3 traffic for 2.5 min. Get capacity ready.`, 'warn'); }
-      st.traffic.push(Object.assign(ev, { id: sid(st, 'V'), cust: cu.id, app: 0, own: true })); });
+    if (!(st.traffic || []).some(e => e.own)) return;
+    st.traffic.forEach(e => { if (!e.own || !e.live || e.done) return; const cu = st.customers.find(c => c.id === e.cust), a = cu && cu.apps[e.app]; if (a && e.base) a.need = e.base; });
+    st.traffic = st.traffic.filter(e => !e.own);
   }
   const nextEvent = (st, cu) => (st.traffic || []).filter(e => e.cust === cu.id && !e.done).sort((a, b) => a.at - b.at)[0] || null;
   function addSites(st) { SITES.forEach(si => { if (!st.sites[si.id]) st.sites[si.id] = siteState(false, si.id); ['A', 'B'].forEach(k => { const cid = si.id + ':core' + k; if (!st.cores.some(c => c.id === cid)) st.cores.push({ id: cid, site: si.id, name: si.name + ' core ' + k, broken: false, age: 0, life: 2600 }); }); }); }

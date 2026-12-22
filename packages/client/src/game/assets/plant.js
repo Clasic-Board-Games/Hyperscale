@@ -17,7 +17,7 @@ const flange = (g, x, y, z, r, axis = 'y') => cyl(r * 1.5, r * 1.5, r * 0.5, M.s
 
 // ---------- UPS ----------
 export function ups(model = 'ups1', o = {}) {
-  const g = new THREE.Group(), big = model === 'ups2', n = big ? 3 : 2, w = 0.6, h = 2.0, d = 0.85, st = o.state === 'on' ? 'ok' : o.state || 'ok', L = [];
+  const g = new THREE.Group(), big = model !== 'ups1', n = model === 'ups3' ? 4 : big ? 3 : 2, w = 0.6, h = 2.0, d = 0.85, st = o.state === 'on' ? 'ok' : o.state || 'ok', L = [];
   // the front screen shows what the game passes in: battery and load as 0..1, minutes left on battery, and the unit's size in kW
   const bat = Math.max(0, Math.min(1, o.batt ?? 1)), load = Math.max(0, o.load ?? 0), pc = v => Math.round(v * 100) + '%', title = { ok: 'ONLINE', batt: 'ON BATTERY', overload: 'OVERLOAD', empty: 'BATTERY EMPTY', fault: 'FAULT' }[st] || 'ONLINE';
   for (let k = 0; k < n; k++) { const x = (k - (n - 1) / 2) * 0.62, z = shell(g, w, h, d, M.white, x), kind = big ? ['io', 'power', 'batt'][k] : ['power', 'batt'][k];

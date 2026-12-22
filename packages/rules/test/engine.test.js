@@ -603,3 +603,185 @@ describe('game improvements: staff, growth, moving, templates, tasks', () => {
     expect(HS.addTask(st, '  ', 'Ava', 'Cade')).toBe(null);
   });
 });
+
+describe('new customer types, the edge site and decorating', () => {
+  it('offers game studios, streamers and AI labs on the bid board from level 2', () => {
+    const { st } = wiredGarage(); st.level = 4; st.rep = 60; st.rfps = [];
+    for (let i = 0; i < 4000 && new Set(st.rfps.concat(st.seenKinds || []).map(f => f.kind).filter(Boolean)).size < 2; i++) { HS.tick(st); st.seenKinds = (st.seenKinds || []).concat(st.rfps.filter(f => f.kind)); }
+    const kinds = new Set(st.seenKinds.map(f => f.kind));
+    expect(kinds.has('game')).toBe(true);
+    expect(kinds.has('stream')).toBe(true);
+    const f = st.seenKinds[0];
+    expect(HS.KINDS[f.kind].names).toContain(f.name);
+  });
+
+  it('a game studio gets an evening peak every day and a streamer books a show a day ahead', () => {
+    const { st } = wiredGarage(); st.level = 4; st.rep = 80;
+    const mk = (kind, id) => { const f = { id, def: 'k-' + kind, kind, name: 'Test ' + kind, rep: 0, sla: 99, pay: HS.KINDS[kind].pay, apps: [['W', 4000]], reqs: [], expires: st.t + 999, rivalBid: 9 }; st.rfps.push(f); return HS.bidRfp(st, id, 1.0).cu; };
+    const g = mk('game', 'F_g'), s2 = mk('stream', 'F_s');
+    expect(g && g.kind).toBe('game');
+    g.poachRest = s2.poachRest = 1e12;                          // nobody serves them in this test, so keep the rival away
+    run(st, g.sla.start - st.t + 2);
+    const peak = HS.nextEvent(st, g), show = HS.nextEvent(st, s2);
+    expect(peak.kind).toBe('peak'); expect(show.kind).toBe('show');
+    expect(show.at - st.t).toBeGreaterThan(HS.DAY - 200);
+    run(st, peak.at - st.t + 2);
+    expect(peak.live).toBe(true);
+    expect(g.apps[0].need).toBe(Math.round(4000 * 1.6));
+    run(st, peak.dur + 2);
+    expect(g.apps[0].need).toBe(4000);
+    expect(HS.nextEvent(st, g).kind).toBe('peak');              // tomorrow's peak is already booked
+  });
+
+  it('opens a far edge site that pays a premium and cannot join the fiber backbone', () => {
+    const { st } = wiredGarage();
+    expect(HS.SITES.find(x => x.id === 'edge').far).toBe(true);
+    expect(st.sites.edge.open).toBe(false);
+    expect(HS.siteGoals(st, 'edge').length).toBe(4);
+    st.sites.edge.open = true;
+    expect(HS.buyFiber(st, 'edge')).toBe(false);
+    expect(HS.sitePremium('edge')).toBeGreaterThan(1);
+    expect(st.cores.some(c => c.site === 'edge')).toBe(true);
+    const old = JSON.parse(JSON.stringify(st)); delete old.sites.edge; old.cores = old.cores.filter(c => c.site !== 'edge');
+    HS.tick(old);
+    expect(old.sites.edge.open).toBe(false);                    // older saves gain the new site
+    expect(old.cores.filter(c => c.site === 'edge').length).toBe(2);
+  });
+
+  it('paints and names racks, names rows and renames the company', () => {
+    const { st, r } = wiredGarage();
+    expect(HS.paintRack(st, r.id, 'blue')).toBe(true); expect(r.paint).toBe('blue');
+    expect(HS.paintRack(st, r.id, 'plaid')).toBe(false);
+    HS.paintRack(st, r.id, 'none'); expect(r.paint).toBeUndefined();
+    HS.nameRack(st, r.id, '<b>Big Bertha</b> the rack'); expect(r.nick).toBe('bBig Bertha/b');
+    HS.nameZone(st, 'GA', 'Dragon Row'); expect(HS.zoneName(st, 'GA')).toBe('Dragon Row');
+    HS.nameZone(st, 'GA', ''); expect(HS.zoneName(st, 'GA')).toBe('Garage bay');
+    expect(HS.renameCompany(st, 'Hardy Hosting')).toBe(true); expect(st.name).toBe('Hardy Hosting');
+  });
+});
+
+describe('more gear and cable trays', () => {
+  it('sells the new servers and the big UPS', () => {
+    ['db2', 'sto2', 'web3', 'ups3'].forEach(m => expect(HS.CATALOG[m].price).toBeGreaterThan(0));
+    expect(HS.CATALOG.web3.iops).toBeGreaterThan(HS.CATALOG.web2.iops);
+    expect(HS.CATALOG.sto2.tb).toBeGreaterThan(HS.CATALOG.sto1.tb);
+    expect(HS.uOf('db2')).toBe(2);
+  });
+
+  it('caps a rack uplink by the cable tray over its row', () => {
+    const { st, r } = wiredGarage(); run(st, 3);
+    expect(HS.trayLvl(st, 'GA')).toBe(1);
+    const full = r.link; expect(full).toBeGreaterThan(0);
+    expect(HS.trayCap(st, 'GA')).toBe(100);
+    st.trays.GA = 0; HS.TRAYS[0].gbps = full / 2; run(st, 2);
+    expect(r.link).toBe(full / 2);                               // cables on the floor run slow
+    HS.TRAYS[0].gbps = 10;
+    const m0 = st.money; expect(HS.buyTray(st, 'GA')).toBe(true);
+    expect(st.money).toBe(m0 - HS.TRAYS[1].price); run(st, 2);
+    expect(r.link).toBe(full);
+    expect(HS.buyTray(st, 'GA')).toBe(true); expect(HS.trayLvl(st, 'GA')).toBe(2);
+    expect(HS.buyTray(st, 'GA')).toBe(false);                    // nothing above the fiber duct
+    expect(HS.buyTray(st, 'WA')).toBe(false);                    // row not unlocked
+    const old = JSON.parse(JSON.stringify(st)); delete old.trays; HS.tick(old);
+    expect(old.trays.GA).toBe(2);                                // older saves keep full trays
+  });
+});
+
+describe('the rival company', () => {
+  it('grows over time, keeps a value history and signs the bids you lose', () => {
+    const { st } = wiredGarage(); const rv = HS.rivalOf(st), v0 = rv.value;
+    st.rfps.push({ id: 'F_r', def: 'c1', name: 'Lost Cause Ltd', rep: 0, sla: 99, pay: 1, apps: [['W', 6000]], reqs: [], expires: st.t + 999, rivalBid: 0.5 });
+    expect(HS.bidRfp(st, 'F_r', 1.4).won).toBe(false);
+    expect(rv.custs.some(c => c.name === 'Lost Cause Ltd' && c.how === 'bid')).toBe(true);
+    run(st, 130);
+    expect(rv.value).toBeGreaterThan(v0);
+    expect(rv.hist.length).toBeGreaterThan(0);
+    expect(HS.rivalIncome(st)).toBeGreaterThan(0);
+    expect(HS.rivalStage(st)).toBe(1);
+  });
+
+  it('courts an unhappy customer: match the price to keep them, or lose them and win them back', () => {
+    const { st } = wiredGarage(); st.rep = 60; st.money = 1e6;
+    const mk = id => { st.rfps.push({ id, def: 'c1', name: 'Shaky ' + id, rep: 0, sla: 99, pay: 1, apps: [['W', 6000]], reqs: [], expires: st.t + 999, rivalBid: 9 }); return HS.bidRfp(st, id, 1).cu; };
+    const a = mk('F_a'), b = mk('F_b');
+    a.wasOk = b.wasOk = 1;                                       // they were served well once
+    run(st, a.sla.start - st.t + 160);                           // nobody serves them
+    expect(a.poach).toBeTruthy(); expect(b.poach).toBeTruthy();
+    const pay = a.pay; expect(HS.matchPoach(st, a.id)).toBe(true);
+    expect(a.pay).toBeLessThan(pay); expect(a.poach).toBeUndefined();
+    run(st, HS.POACH_SECS + 2);
+    expect(st.customers.includes(a)).toBe(true);
+    expect(st.customers.includes(b)).toBe(false);                // b left for the rival
+    const rv = HS.rivalOf(st), e = rv.custs.find(c => c.name === b.name);
+    expect(e.how).toBe('poach'); expect(rv.poached).toBe(1);
+    expect(HS.winBack(st, e.id, 'garage')).toBe(null);           // too soon
+    e.at = st.t - HS.POACH_REST; a.poachRest = 1e12; st.rep = 90;
+    const m0 = st.money, back = HS.winBack(st, e.id, 'garage');
+    expect(back.name).toBe(b.name);
+    expect(st.money).toBe(m0 - HS.winBackCost(e));
+    expect(rv.wonBack).toBe(1);
+  });
+
+  it('cuts its bids in a price war and can be bought out late in the game', () => {
+    const { st } = wiredGarage(); const rv = HS.rivalOf(st);
+    rv.war = st.t + 500; st.rfps.push({ id: 'F_w', def: 'c1', name: 'War Co', rep: 0, sla: 99, pay: 1, apps: [['W', 6000]], reqs: [], expires: st.t + 999, rivalBid: 1 });
+    HS.tick(st);
+    expect(st.rfps.find(f => f.id === 'F_w').rivalBid).toBeCloseTo(0.88, 2);
+    expect(HS.buyRival(st)).toBe(false);
+    st.level = 10; st.money = 5e6;
+    expect(HS.buyoutGoals(st).every(g => g.ok)).toBe(true);
+    const price = HS.buyoutPrice(st), m0 = st.money;
+    expect(HS.buyRival(st)).toBe(true);
+    expect(st.money).toBe(m0 - price);
+    expect(st.rfps.find(f => f.id === 'F_w').rivalBid).toBe(9);
+    rv.custs.push({ id: 'N_x', name: 'Div Co', apps: [['W', 60000]], pay: 1, sla: 99, perMin: 2880, how: 'bid', at: 0 });
+    const m1 = st.money; run(st, 10);
+    expect(st.money).toBeGreaterThan(m1 - 200);                  // dividends arrive, and nobody is poached any more
+  });
+});
+
+describe('crew add-ons: goals, drills, perks', () => {
+  it('gives the crew three goals and a weekly challenge and pays when one is met', () => {
+    const { st } = wiredGarage();
+    run(st, 2);
+    expect(st.goals.items.length).toBeGreaterThanOrEqual(2);
+    expect(st.weekly.n).toBeGreaterThan(0);
+    const g = st.goals.items[0], m0 = st.money;
+    g.n = 0; HS.tickGoals(st);
+    expect(g.done).toBe(true);
+    expect(st.money).toBeGreaterThan(m0);
+    st.goals.items.forEach(x => { x.done = true; }); const set = st.goals.set; HS.tickGoals(st);
+    expect(st.goals.set).toBe(set + 1);                        // a fresh set arrives when all are done
+    expect(HS.goalText(st.weekly)).toMatch(/\w/);
+  });
+
+  it('runs an emergency drill: things break on purpose, the crew fixes them, SLAs are paused', () => {
+    const { st, r } = wiredGarage();
+    const d = HS.startDrill(st, 'garage', ['Ava', 'Ben']);
+    expect(d.items.length).toBeGreaterThan(0);
+    expect(d.items[0].to).toBe('Ava');
+    expect(HS.startDrill(st, 'garage', [])).toBe(null);         // one at a time
+    d.items.forEach(it => it.kind === 'tap' ? HS.resetTap(st, it.rack, it.side) : HS.serverOp(st, it.dev, 'reboot'));
+    run(st, 2);
+    expect(st.drill).toBeUndefined();
+    expect(st.lastDrill.medal).toBe('gold');
+    expect(st.stats.drills).toBe(1);
+    expect(HS.drillReady(st, 'garage')).toBe(false);            // next one tomorrow
+    st.drillNext = 0; const d2 = HS.startDrill(st, 'garage', []); run(st, HS.DRILL_SECS + 2);
+    expect(st.lastDrill.medal).toBe('none');
+    const drilled = d2.items.filter(x => x.kind === 'hung').map(x => x.dev);
+    expect(r.bays.filter(Boolean).some(x => x.hung && drilled.includes(x.id) && !/stopped responding/.test(JSON.stringify(st.log.slice(-40))))).toBe(false);   // a failed drill puts everything back
+    expect(d2.items.length).toBeGreaterThan(0);
+  });
+
+  it('lets each player earn XP and pick perks that help the whole company', () => {
+    const { st, r } = wiredGarage();
+    expect(HS.pickPerk(st, 'Ava', 'hands')).toBe(false);        // no XP yet
+    HS.crewXp(st, 'Ava', HS.PERK_XP[0]);
+    expect(HS.pickPerk(st, 'Ava', 'hands')).toBe(true);
+    expect(HS.pickPerk(st, 'Ava', 'deal')).toBe(false);         // one pick so far
+    expect(HS.perkOn(st, 'hands')).toBe(true);
+    st.money = 1e6; const d = HS.installServer(st, r.id, 'web1'); HS.serverOp(st, d.id, 'setup');
+    expect(d.buildLeft).toBeLessThan(HS.SETUP_SECS);
+  });
+});

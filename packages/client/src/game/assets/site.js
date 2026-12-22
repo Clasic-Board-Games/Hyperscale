@@ -211,7 +211,8 @@ export function outside() {
 }
 
 /** Workbench with spare-parts shelves: where ordered parts from the dock are stocked and servers get built. */
-export function partsBench() {
+const DEMO_STOCK = [['cpu', '32-core CPU', 3], ['ram', '256 GB RAM', 4], ['disk', '8x NVMe', 2], ['nic', '25G card', 4], ['gpu', '+2 GPUs', 1], ['fan', 'High-flow fans', 2], ['ram', '1 TB RAM', 1], ['nic', '100G card', 2]];
+export function partsBench(o = {}) {
   const g = new THREE.Group(), wood = paint('#b58a58', { roughness: 0.7 }), card = paint('#b08a5a', { roughness: 0.85 }), bag = paint('#c5c9d4', { metalness: 0.7, roughness: 0.35 });
   // bench: top, anti-static mat, legs, lower shelf, back board with a light and tools
   const bw = 1.7, bd = 0.75, by = 0.9; rbox(bw, 0.045, bd, 0.008, wood, 0, by, 0, g); rbox(1.1, 0.005, 0.56, 0.002, paint('#2d6fb3', { roughness: 0.8 }), -0.15, by + 0.025, 0.04, g);
@@ -226,19 +227,18 @@ export function partsBench() {
   rbox(0.16, 0.09, 0.14, 0.012, M.plastic, 0.66, by + 0.07, -0.18, g); box(0.1, 0.002, 0.06, M.white, 0.66, by + 0.03, -0.08, g); rbox(0.26, 0.03, 0.18, 0.006, paint('#30343a'), 0.6, by + 0.04, 0.2, g);
   const sticks = []; for (let i = 0; i < 6; i++) sticks.push([0.5 + i * 0.036, by + 0.062, 0.2, 0.006, 0.03, 0.13, 0, 0, 0, '#1f8a4c']); inst(G.box, new THREE.MeshStandardMaterial({ color: '#fff', roughness: 0.5 }), sticks, g);
   at(label('BUILD + UPGRADE BENCH', 0.5, 0.05, { bg: '#101317', color: '#2ee6ff', px: 512, size: 0.55 }), 0, by + 0.775, -bd / 2 + 0.03, g);
-  // shelving units with labelled bins, bagged cards and boxed spares
-  const BIN = [['GPU', '#ff3fb4'], ['MEMORY', '#2aa860'], ['DRIVES', '#f26a1b'], ['NETWORK', '#2ee6ff'], ['CPU', '#2e7bd1'], ['POWER', '#8a9097'], ['FANS', '#e0b020'], ['CABLES', '#9b5cf0']];
-  const unit = (x0, rows) => { const s = new THREE.Group(); s.position.set(x0, 0, -0.12); g.add(s); const w = 1.0, d = 0.46, h = 1.95;
+  // shelving units: one per shelf unit the company owns, and a labelled bin only for a part that is really in stock
+  const SLOTCOL = { gpu: '#ff3fb4', ram: '#2aa860', disk: '#f26a1b', nic: '#2ee6ff', cpu: '#2e7bd1', fan: '#e0b020', psu: '#8a9097' };
+  const nUnits = Math.max(0, Math.min(8, o.shelves ?? 2)), stock = (o.stock || DEMO_STOCK).slice(0, nUnits * 16), LEVELS = [0.98, 1.4, 0.56, 1.82, 0.14];   // eye level fills first
+  for (let ui = 0; ui < nUnits; ui++) { const s = new THREE.Group(); s.position.set(1.5 + ui * 1.06, 0, -0.12); g.add(s); const w = 1.0, d = 0.46, h = 1.95;
     [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => box(0.035, h, 0.035, paint('#2d5fa8', { metalness: 0.4, roughness: 0.5 }), a * (w / 2 - 0.018), h / 2, b * (d / 2 - 0.018), s));
-    [0.14, 0.56, 0.98, 1.4, 1.82].forEach((y, r) => { box(w - 0.03, 0.022, d - 0.02, paint('#c9a26b', { roughness: 0.8 }), 0, y, 0, s); [-1, 1].forEach(b => box(w, 0.05, 0.012, paint('#e06a1a', { metalness: 0.3, roughness: 0.5 }), 0, y - 0.012, b * (d / 2 - 0.006), s)); const kind = rows[r]; if (!kind) return; const y0 = y + 0.011;
-      if (kind[0] === 'bins') kind[1].forEach((bi, i) => { const [name, col] = BIN[bi], x = -w / 2 + 0.13 + i * 0.245; rbox(0.22, 0.15, 0.38, 0.012, paint(col, { roughness: 0.55 }), x, y0 + 0.075, 0, s); box(0.19, 0.004, 0.34, M.hole, x, y0 + 0.151, 0, s); at(label(name, 0.16, 0.05, { bg: '#f1f3f5', color: '#15181c', px: 256, size: 0.6 }), x, y0 + 0.07, 0.192, s);
-        const r2 = rng(bi * 7 + r); for (let k = 0; k < 4; k++) box(0.05 + r2() * 0.08, 0.03, 0.08 + r2() * 0.1, k % 2 ? bag : card, x - 0.05 + r2() * 0.1, y0 + 0.15, -0.1 + k * 0.07, s).rotation.y = (r2() - 0.5) * 0.6; });
-      if (kind[0] === 'cards') for (let i = 0; i < kind[1]; i++) { const x = -w / 2 + 0.1 + i * 0.075; rbox(0.045, 0.125, 0.29, 0.006, i % 3 === 2 ? bag : paint('#1c1e22', { metalness: 0.5, roughness: 0.4 }), x, y0 + 0.063, 0, s); box(0.047, 0.11, 0.004, M.steel, x, y0 + 0.058, 0.147, s); box(0.012, 0.012, 0.2, led('#7ad943'), x + 0.0235, y0 + 0.1, 0, s); }
-      if (kind[0] === 'boxes') { const r2 = rng(r * 13 + x0 * 10); let x = -w / 2 + 0.06; while (x < w / 2 - 0.2) { const bw2 = 0.14 + r2() * 0.14, bh = 0.1 + r2() * 0.16, n = r2() > 0.6 ? 2 : 1; for (let k = 0; k < n; k++) { rbox(bw2, bh, 0.34, 0.004, card, x + bw2 / 2, y0 + bh / 2 + k * bh, 0, s); box(bw2 * 0.5, bh * 0.35, 0.002, M.white, x + bw2 / 2, y0 + bh * 0.55 + k * bh, 0.171, s); box(0.04, 0.003, 0.341, paint('#c9b48a'), x + bw2 / 2, y0 + bh + k * bh, 0, s); } x += bw2 + 0.02; } }
-      if (kind[0] === 'psu') for (let i = 0; i < 9; i++) { const x = -w / 2 + 0.1 + (i % 5) * 0.09 + (i > 4 ? 0.04 : 0), yy = y0 + 0.022 + (i > 4 ? 0.042 : 0); box(0.076, 0.04, 0.24, M.steel, x, yy, 0, s); box(0.03, 0.03, 0.004, M.hole, x - 0.014, yy, 0.121, s); box(0.008, 0.03, 0.012, paint('#2aa860'), x + 0.028, yy, 0.124, s); } });
-    return s; };
-  const u1 = unit(1.5, [['boxes'], ['bins', [4, 5, 6, 7]], ['bins', [0, 1, 2, 3]], ['cards', 9], ['boxes']]); unit(2.56, [['boxes'], ['psu'], ['bins', [2, 3, 0, 1]], ['boxes'], null]);
-  at(label('SPARE PARTS', 0.7, 0.09, { bg: '#101317', color: '#ff3fb4', px: 512, size: 0.6 }), 2.03, 2.08, 0.12, g); box(0.74, 0.11, 0.012, M.black, 2.03, 2.08, 0.112, g);
+    [0.14, 0.56, 0.98, 1.4, 1.82].forEach(y => { box(w - 0.03, 0.022, d - 0.02, paint('#c9a26b', { roughness: 0.8 }), 0, y, 0, s); [-1, 1].forEach(b => box(w, 0.05, 0.012, paint('#e06a1a', { metalness: 0.3, roughness: 0.5 }), 0, y - 0.012, b * (d / 2 - 0.006), s)); });
+    stock.slice(ui * 16, ui * 16 + 16).forEach(([slot, name, n], k) => { const y0 = LEVELS[Math.floor(k / 4)] + 0.011, x = -w / 2 + 0.13 + (k % 4) * 0.245, col = SLOTCOL[slot] || '#8a9097';
+      rbox(0.22, 0.15, 0.38, 0.012, paint(col, { roughness: 0.55 }), x, y0 + 0.075, 0, s); box(0.19, 0.004, 0.34, M.hole, x, y0 + 0.151, 0, s);
+      at(label(String(name).toUpperCase().slice(0, 14), 0.2, 0.05, { bg: '#f1f3f5', color: '#15181c', px: 256, size: 0.5 }), x, y0 + 0.07, 0.192, s);
+      const r2 = rng(k * 7 + ui * 31 + 3); for (let q = 0; q < Math.min(4, n); q++) box(0.07 + r2() * 0.07, 0.03 + (slot === 'gpu' ? 0.03 : 0), 0.07, q % 2 ? bag : card, x - 0.04 + r2() * 0.08, y0 + 0.155 + (slot === 'gpu' ? 0.015 : 0), -0.12 + q * 0.08, s).rotation.y = (r2() - 0.5) * 0.5; }); }
+  if (nUnits) { const mid = 1.5 + (nUnits - 1) * 0.53; at(label('SPARE PARTS', 0.7, 0.09, { bg: '#101317', color: '#ff3fb4', px: 512, size: 0.6 }), mid, 2.08, 0.12, g); box(0.74, 0.11, 0.012, M.black, mid, 2.08, 0.112, g); }
+  if (o.tote === false) return g;
   // tote that just came from the dock
   const t = new THREE.Group(); t.position.set(0.95, 0, 0.75); t.rotation.y = -0.3; g.add(t); rbox(0.6, 0.3, 0.4, 0.02, paint('#2460a8', { roughness: 0.5 }), 0, 0.15, 0, t); box(0.55, 0.004, 0.35, M.hole, 0, 0.301, 0, t); [[-0.14, 0.24, 0.12], [0.1, 0.2, 0.16], [0.16, 0.14, 0.1]].forEach(([x, w2, h2], i) => rbox(w2, h2, 0.2, 0.004, i === 1 ? bag : card, x, 0.3 + h2 / 2 - 0.06, (i - 1) * 0.06, t));
   at(label('FROM DOCK', 0.3, 0.07, { bg: '#f5c400', color: '#111', px: 256, size: 0.6 }), 0, 0.16, 0.202, t);

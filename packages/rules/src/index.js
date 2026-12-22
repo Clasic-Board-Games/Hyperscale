@@ -16,5 +16,5 @@ export const ACTIONS = [
   'buyTransformer', 'setBreaker', 'buyRun', 'buyAts', 'throwLever', 'resetSide', 'buyBusway', 'tapRack', 'untapRack', 'resetTap', 'setLabel',
   'buyPipe', 'serviceGear', 'orderFuel',
   'dedicate', 'claimTicket', 'scrubDdos', 'bidRfp', 'declineRfp', 'signSmall', 'rebootCore', 'sellDevice', 'buyRefurb',
-  'assignTech', 'trainTech', 'fireTech', 'answerGrowth', 'moveToRack', 'saveTemplate', 'dropTemplate', 'applyTemplate', 'addTask', 'doneTask', 'dropTask',
+  'assignTech', 'trainTech', 'fireTech', 'answerGrowth', 'moveToRack', 'saveTemplate', 'dropTemplate', 'applyTemplate', 'addTask', 'doneTask', 'dropTask', 'startDrill', 'pickPerk', 'paintRack', 'nameRack', 'nameZone', 'renameCompany', 'buyTray', 'matchPoach', 'winBack', 'buyRival',
 ];

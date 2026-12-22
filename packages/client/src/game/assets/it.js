@@ -9,6 +9,9 @@ export const SERVERS = {
   db1: { u: 2, name: 'VAULT DB 2U', tag: 'VD-224', depth: 0.72, speed: '25G', ports: 2 },
   sto1: { u: 4, name: 'DISK SHELF 4U', tag: 'DS-424', depth: 0.72, speed: '100G', ports: 4 },
   gpu1: { u: 4, name: 'TENSOR NODE 4U', tag: 'TN-408', depth: 0.8, gpu: 8, speed: '100G', ports: 4 },
+  web3: { u: 1, name: 'EDGE WEB GEN3', tag: 'EW-310', depth: 0.72, dark: true, speed: '25G', ports: 2, like: 'web2' },
+  db2: { u: 2, name: 'VAULT DB GEN2', tag: 'VD-248N', depth: 0.72, dark: true, speed: '100G', ports: 2, like: 'db1' },
+  sto2: { u: 4, name: 'DISK SHELF GEN2', tag: 'DS-460', depth: 0.72, dark: true, speed: '100G', ports: 4, like: 'sto1' },
   gpu2: { u: 4, name: 'TENSOR NODE GEN2', tag: 'TN-816L', depth: 0.8, gpu: 8, dark: true, liquid: true, speed: '400G', ports: 4 },
 };
 /** Network card tiers. A link runs at the slowest of card, cable and switch port. */
@@ -54,6 +57,7 @@ function psu(g, x, y, z, w, h, on = true) { // rear face of a hot-swap power sup
 /** A rack server. o.internals builds the inside (shown with the lid off). */
 export function server(model, o = {}) {
   const S = SERVERS[model], g = new THREE.Group(), h = S.u * U - 0.0015, D = S.depth, r = rng(model.charCodeAt(0) * 7 + model.charCodeAt(3) + (o.seed || 0));
+  const base = S.like || model;
   const body = S.dark ? M.sheetDark : M.sheet; g.userData.model = model; g.userData.u = S.u;
   // chassis tub, bezel, rails
   box(BW, 0.0012, D, body, 0, 0.0006, -D / 2, g); [-1, 1].forEach(s => { box(0.0012, h, D, body, s * (BW / 2 - 0.0006), h / 2, -D / 2, g); box(0.004, Math.min(0.034, h - 0.006), D - 0.02, M.steel, s * (BW / 2 + 0.003), h / 2, -D / 2, g); });
@@ -68,10 +72,10 @@ export function server(model, o = {}) {
   box(0.012, 0.007, 0.0006, paint('#e9edf0'), BW / 2 + 0.0105, S.u > 1 ? h / 2 - (S.u > 2 ? 0.06 : 0.028) : h * 0.3, 0.0123, g);
   // front layout per model
   let lm;
-  if (model === 'web1') { lm = carriers(g, grid(-0.218, 0.082, 0.002, h - 0.002, 4, 2), 'sff', false, r); vent(g, 0.128, h - 0.008, 0.152, h / 2, -0.004, '#33373c'); box(0.04, 0.007, 0.003, M.plastic, 0.19, 0.008, -0.002, g); at(label(S.tag, 0.036, 0.006, { color: '#cfd4da', px: 128 }), 0.19, 0.008, 0.0002, g); }
-  else if (model === 'web2') { lm = carriers(g, grid(-0.218, 0.218, 0.002, h - 0.006, 5, 2), 'nvme', false, r); box(BW - 0.004, 0.0022, 0.002, led('#2ee6ff'), 0, h - 0.0034, 0.0006, g); }
-  else if (model === 'db1') { lm = carriers(g, grid(-0.214, 0.214, 0.003, h - 0.003, 24, 1), 'sff', true, r); }
-  else if (model === 'sto1') { lm = carriers(g, grid(-0.216, 0.216, 0.003, h - 0.003, 4, 6), 'lff', false, r); }
+  if (base === 'web1') { lm = carriers(g, grid(-0.218, 0.082, 0.002, h - 0.002, 4, 2), 'sff', false, r); vent(g, 0.128, h - 0.008, 0.152, h / 2, -0.004, '#33373c'); box(0.04, 0.007, 0.003, M.plastic, 0.19, 0.008, -0.002, g); at(label(S.tag, 0.036, 0.006, { color: '#cfd4da', px: 128 }), 0.19, 0.008, 0.0002, g); }
+  else if (base === 'web2') { lm = carriers(g, grid(-0.218, 0.218, 0.002, h - 0.006, 5, 2), 'nvme', false, r); box(BW - 0.004, 0.0022, 0.002, led('#2ee6ff'), 0, h - 0.0034, 0.0006, g); }
+  else if (base === 'db1') { lm = carriers(g, grid(-0.214, 0.214, 0.003, h - 0.003, 24, 1), 'sff', true, r); }
+  else if (base === 'sto1') { lm = carriers(g, grid(-0.216, 0.216, 0.003, h - 0.003, 4, 6), 'lff', false, r); }
   else { // GPU nodes: big intake grille on top, drives and a status display along the bottom
     const strip = 0.046; vent(g, BW - 0.012, h - strip - 0.008, 0, strip + (h - strip) / 2, -0.004, S.dark ? '#1b1d20' : '#30343a', 0.0075);
     [-0.12, 0, 0.12].forEach(x => box(0.004, h - strip - 0.008, 0.006, body, x, strip + (h - strip) / 2, -0.002, g));
@@ -105,7 +109,7 @@ export function server(model, o = {}) {
 }
 
 function internals(g, S, model, h, D) {
-  const cage = model === 'sto1' ? 0.3 : 0.17, zf = -cage - 0.012, ih = h - 0.006;
+  const cage = base === 'sto1' ? 0.3 : 0.17, zf = -cage - 0.012, ih = h - 0.006;
   // drives behind the carriers, then the backplane
   box(BW - 0.012, ih - 0.004, cage - 0.02, M.sheetDark, 0, h / 2, -0.02 - (cage - 0.02) / 2, g); box(BW - 0.006, ih - 0.004, 0.0016, M.pcb, 0, h / 2, -cage, g);
   // fan wall

@@ -891,3 +891,22 @@ describe('hands-on racks: any slot, wires, hooks, modules', () => {
     expect(r2.xsw[0]).toMatchObject({ u: 20, side: 'B' }); expect(HS.panels(r2)[0].u).toBe(25); expect(m0 - st.money).toBeGreaterThanOrEqual(cost);
   });
 });
+
+describe('customer colors', () => {
+  const cust = (name, i, brand) => ({ id: 'x' + i, name, brand, apps: [], reqs: [] });
+  it('gives a customer its favorite, or the next free color, and repeats only when all 12 are used', () => {
+    const st = HS.create({}); st.customers = Array.from({ length: 12 }, (_, i) => cust('Pebble Pizza Co', i)); HS.brandAll(st);
+    expect(st.customers[0].brand).toBe('orange'); expect(new Set(st.customers.map(c => c.brand)).size).toBe(12);
+    expect(HS.nextBrand(st, 'Sunny Shoes')).toBe('yellow');
+  });
+  it('keeps every color when someone leaves, and swaps when you pick a taken one', () => {
+    const st = HS.create({}); st.customers = ['Pebble Pizza Co', 'Rocket Music', 'Moonlight Memes'].map((n, i) => cust(n, i)); HS.brandAll(st);
+    const [a, b, c] = st.customers, was = b.brand; st.customers.shift(); HS.brandAll(st); expect(b.brand).toBe(was);
+    expect(HS.setBrand(st, b.id, 'violet')).toBe(true); expect([b.brand, c.brand]).toEqual(['violet', was]); expect(a.brand).toBe('orange');
+    expect(HS.setBrand(st, b.id, 'plaid')).toBe(false); expect(HS.setBrand(st, b.id, 'constructor')).toBe(false); expect(HS.setBrand(st, 'nobody', 'sky')).toBe(false); expect(ACTIONS).toContain('setBrand');
+  });
+  it('new customers and old saves both get a color', () => {
+    const st = HS.newCareer({ seed: 5 }), cu = HS.signCustomer(st, 'c1'); expect(cu.brand).toBe('orange');
+    const old = JSON.parse(JSON.stringify(st)); delete old.customers[0].brand; HS.migrate(old); expect(old.customers[0].brand).toBe('orange');
+  });
+});

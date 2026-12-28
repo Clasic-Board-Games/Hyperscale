@@ -73,3 +73,7 @@ npm test           # rules engine + game server
 One container serves the game server and the built client: `deploy/Dockerfile`. Behind the launcher it runs at
 `/play/hyperscale/` (see `games/hyperscale` in the Game-Launcher repo). Career saves live in `DATA_DIR/careers`.
 Settings and the result contract: [docs/launcher-sync.md](docs/launcher-sync.md).
+
+## Credits
+
+The pictures on most customer logos (`packages/client/src/game/glyphs.js`) come from [game-icons.net](https://game-icons.net) under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), recolored. The first eight customers' logos were drawn for this game.

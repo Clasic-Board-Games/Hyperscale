@@ -96,7 +96,7 @@ export function installWires(C) {
   const MAX = 1400, mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ color: '#ffffff' }), MAX); mesh.material.toneMapped = false; mesh.frustumCulled = false; mesh.count = 0; mesh.userData.skip = true; scene.add(mesh);
   const PAL = ['#2ee6ff', '#ff8a2b', '#7dff6a', '#ff5fd2', '#ffe14a', '#9d8bff', '#ff7a7a', '#5affc8', '#6fb1ff', '#ffc08a'];
   /** Every customer keeps one colour, the same on every screen. */
-  const custColor = id => { if (id === 'agent') return '#ff3fb4'; let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PAL[h % PAL.length]; };
+  const custColor = id => { if (id === 'agent') return '#ffffff'; const own = C.custById && C.custById(id); if (own) return C.brandOf(own).hex; let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PAL[h % PAL.length]; };
   const m4 = new THREE.Matrix4(), col = new THREE.Color(), pv = V(0, 0, 0); let runs = [], clock = 0, on = true, wait = 0;
   /** Works out which cables carry whose traffic, for the racks near you. */
   function plan() {

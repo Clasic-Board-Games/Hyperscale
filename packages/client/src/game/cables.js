@@ -34,7 +34,7 @@ export function installCables(C) {
   /** Rebuild the trays over the rows of the current site when something changes. */
   function syncTrays() {
     const st = C.st, HSx = C.HSx; if (!st || !st.sites) return; const site = C.curSite(), zones = HSx.ZONES.filter(z => z.site === site);
-    const up = z => st.racks.filter(r => r.zone === z.id).reduce((a, r) => a + ['tor', 'torB'].reduce((b, k) => b + (r[k] && r[k].up ? r[k].up.filter(Boolean).length : 0), 0), 0);
+    const up = z => st.racks.filter(r => r.zone === z.id).reduce((a, r) => a + HSx.allSw(r).reduce((b, s2) => b + s2.up.filter(Boolean).length, 0), 0);
     const s = site + '|' + zones.map(z => (st.zones[z.id] ? HSx.trayLvl(st, z.id) : 'x') + ':' + up(z) + ':' + HSx.zoneName(st, z.id)).join(',');
     if (s === sig) return; sig = s;
     while (trays.children.length) { const o = trays.children.pop(); o.traverse(q => { q.geometry && q.geometry.dispose(); q.material && q.material.map && q.material.map.dispose(); }); }
@@ -46,7 +46,7 @@ export function installCables(C) {
   // ---- the cable in your hand: a little rope that sags, swings and pays out as you walk ----
   const pts = [], prev = []; for (let i = 0; i < N; i++) { pts.push(new THREE.Vector3()); prev.push(new THREE.Vector3()); }
   let mode = null, mesh = null, plug = null, len = 1; const from = new THREE.Vector3(), hand = new THREE.Vector3(), tmp = new THREE.Vector3(), fwd = new THREE.Vector3(), right = new THREE.Vector3();
-  const LOOK = { patch: ['#2f6fd6', 0.006], mpatch: ['#9b5cf0', 0.006], net: ['#22c7b8', 0.007], run: ['#17191c', 0.02], cool: ['#2f7dd8', 0.03] };
+  const LOOK = { wire: ['#2f6fd6', 0.0045], run: ['#17191c', 0.02], cool: ['#2f7dd8', 0.03] };
   const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
   function drop() { if (mesh) { scene.remove(mesh); mesh.geometry.dispose(); mesh.material.dispose(); mesh = null; } if (plug) { scene.remove(plug); plug = null; } }
   /** Call every frame with the current cable mode (or null), the camera and the point the player was looking at. */
@@ -54,11 +54,12 @@ export function installCables(C) {
     if (!cm) { if (mode) { mode = null; drop(); } return; }
     camera.getWorldDirection(fwd); right.crossVectors(fwd, camera.up).normalize();
     hand.copy(camera.position).addScaledVector(fwd, 0.42).addScaledVector(right, 0.17); hand.y -= 0.2;
-    if (cm !== mode) { mode = cm; drop(); from.copy(lookPoint || tmp.copy(camera.position).addScaledVector(fwd, 0.8));
+    if (cm !== mode) { mode = cm; drop(); from.copy(cm.at || lookPoint || tmp.copy(camera.position).addScaledVector(fwd, 0.8));
       for (let i = 0; i < N; i++) { pts[i].lerpVectors(from, hand, i / (N - 1)); prev[i].copy(pts[i]); }
       const L = LOOK[cm.type] || LOOK.run; const mat = new THREE.MeshStandardMaterial({ color: color || L[0], roughness: 0.5 });
       mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat); mesh.userData.skip = true; mesh.userData.rad = L[1]; mesh.frustumCulled = false; scene.add(mesh);
       plug = new THREE.Mesh(new THREE.BoxGeometry(L[1] * 3, L[1] * 2.4, L[1] * 5), new THREE.MeshStandardMaterial({ color: '#d7dbe0', roughness: 0.4 })); plug.userData.skip = true; scene.add(plug); }
+    if (cm.at) from.copy(cm.at);
     const d = from.distanceTo(hand); len = Math.max(0.4, Math.min(30, d * 1.12 + 0.18)); const seg = len / (N - 1), g = 9.8 * Math.min(dt, 0.033) ** 2;
     for (let i = 1; i < N - 1; i++) { const p = pts[i], q = prev[i]; tmp.copy(p).sub(q).multiplyScalar(0.9); q.copy(p); p.add(tmp); p.y -= g; }
     for (let it = 0; it < 10; it++) { pts[0].copy(from); pts[N - 1].copy(hand);

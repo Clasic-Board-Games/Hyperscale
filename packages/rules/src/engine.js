@@ -64,6 +64,7 @@ const root = {};
     fw1:    { kind: 'firewall', name: 'Edge firewall 2 Gbps', u: 1, watts: 80, price: 3000, lvl: 2, gbps: 2, life: 2500 },
     fw2:    { kind: 'firewall', name: 'Branch firewall 20 Gbps', u: 1, watts: 180, price: 12000, lvl: 5, gbps: 20, life: 2800 },
     fw3:    { kind: 'firewall', name: 'Datacenter firewall 100 Gbps', u: 3, watts: 450, price: 45000, lvl: 9, gbps: 100, life: 3200 },
+    panel1: { kind: 'panel', name: 'Patch panel 2U, 12 pairs', u: 2, price: 80, lvl: 1, life: 99999, pairs: 12 },
     rups1:  { kind: 'rackups', name: 'Rack UPS 2U, 3 kW', u: 2, price: 900, lvl: 2, kw: 3, batt: 180, life: 2000 },
   };
 
@@ -162,17 +163,19 @@ const root = {};
   const TECH_SALARY = 3;         // $ per second
   const POWER_RATE = 0.5;        // $ per kW per second of grid power
   const SLA_TERM = 2 * DAY, SLA_GRACE = 150;
-  // A rack is 42U. U39 to U42 are kept for ToR A, the cable manager, ToR B and the management switch,
-  // so servers and other rack gear share the 38U below. r.bays[i] holds the device whose bottom edge sits at U(i+1).
-  const RACK_UNITS = 42, RACK_U = 38, SLOTS_PER_RACK = RACK_U;
+  // A rack is 42U and every unit is open to servers, switches, patch panels, firewalls and rack UPSes.
+  // r.bays[i] holds the server whose bottom edge sits at U(i+1). Switches and r.gear carry their own bottom unit in .u.
+  const RACK_UNITS = 42, RACK_U = 42, SLOTS_PER_RACK = RACK_U;
+  // every switch in the rack: primary, backup, any extra ones, then the management switch
+  const rackSw = r => [r.tor, r.torB].concat(r.xsw || [], [r.mgmt]).filter(Boolean);
   const uOf = m => cat(m).u || 1;
   function uMap(r, skipId) { const m = Array(RACK_U).fill(null);
     r.bays.forEach((d, i) => { if (!d || d.id === skipId) return; for (let k = 0; k < uOf(d.model) && i + k < RACK_U; k++) m[i + k] = d.id; });
-    (r.gear || []).forEach(x => { if (x.id === skipId) return; for (let k = 0; k < uOf(x.model) && x.u - 1 + k < RACK_U; k++) m[x.u - 1 + k] = x.id; });
+    (r.gear || []).concat(rackSw(r)).forEach(x => { if (x.id === skipId || !x.u) return; for (let k = 0; k < uOf(x.model) && x.u - 1 + k < RACK_U; k++) m[x.u - 1 + k] = x.id; });
     return m; }
   function fitsAt(r, i, n, skipId) { if (!(i >= 0) || i + n > RACK_U) return false; const m = uMap(r, skipId); for (let k = 0; k < n; k++) if (m[i + k]) return false; return true; }
   function freeU(r, n, skipId) { const m = uMap(r, skipId); for (let i = 0; i + n <= RACK_U; i++) { let ok = true; for (let k = 0; k < n; k++) if (m[i + k]) { ok = false; i += k; break; } if (ok) return i; } return -1; }
-  // the highest free space that fits: firewalls go up under the switches, like the rest of the network gear
+  // the highest free space that fits: network gear goes to the top of the rack
   function freeUTop(r, n, skipId) { const m = uMap(r, skipId); for (let i = RACK_U - n; i >= 0; i--) { let ok = true; for (let k = 0; k < n; k++) if (m[i + k]) { ok = false; break; } if (ok) return i; } return -1; }
   const usedU = r => uMap(r).filter(Boolean).length;
   const rackFreeU = r => RACK_U - usedU(r);
@@ -187,7 +190,7 @@ const root = {};
   function create(opts) {
     opts = opts || {};
     return {
-      v: 3, failover: 'standby', spares: {}, orders: [], shelves: 1, jobs: [], bus: {}, labels: {}, t: 0, money: opts.money ?? 25000, xp: 0, level: 1, rep: 0, nextId: 1, pro: false,
+      v: 4, failover: 'standby', spares: {}, orders: [], shelves: 1, jobs: [], bus: {}, labels: {}, t: 0, money: opts.money ?? 25000, xp: 0, level: 1, rep: 0, nextId: 1, pro: false,
       zones: { GA: true }, trays: { GA: 1 }, extra: {}, licensed: {}, sp: 0, xpSeen: 0, contain: {}, sites: { garage: siteState(true, 'garage'), warehouse: siteState(false, 'warehouse'), hall: siteState(false, 'hall'), edge: siteState(false, 'edge') }, upHist: [],
       racks: [], infra: [], customers: [], leads: CUSTOMERS.map(c => c.id), fws: [], optics: { s10: 0, q100: 0, q400: 0 },
       cables: [], kits: [], rules: [], attacks: [], projects: [], recurring: 0,
@@ -254,7 +257,7 @@ const root = {};
   function slotFree(st, zone, slot) { const z = ZONES.find(x => x.id === zone); return !!(z && st.zones[zone] && st.sites[z.site].open && slot < zoneSlots(st, zone)) && !st.racks.some(r => r.zone === zone && r.slot === slot); }
   function newRack(st, model, zone, slot) {
     const z = ZONES.find(x => x.id === zone);
-    return { id: id(st, 'R'), model, zone, site: zoneSite(zone), slot, bays: Array(RACK_U).fill(null), gear: [], tor: null, torB: null, mgmt: null, taps: {},
+    return { id: id(st, 'R'), model, zone, site: zoneSite(zone), slot, bays: Array(RACK_U).fill(null), gear: [], tor: null, torB: null, xsw: [], mgmt: null, wires: [], mods: {}, taps: {},
       feeds: [], cool: null, net: [], netType: {}, temp: 22, hot: false, face: ROW_FACE[z.row], blanks: cat(model).blanks, label: zone + (slot + 1) };
   }
   function buyRack(st, zone, slot, model) {
@@ -269,51 +272,175 @@ const root = {};
     else if (c.kind === 'mgmt') { d.ports = Array(c.ports).fill(null); d.wired = false; }
     else if (c.kind === 'server') { d.links = Array(jackCount(model)).fill(null); d.mg = null; d.setup = false; }
     return d; }
-  // ---- port-level patching -------------------------------------------
-  // Every jack is on the BACK of the server. Each jack patches into a numbered port on ToR A (primary) or ToR B (backup);
-  // the player picks which. ToR uplink ports (U1-U4) patch into numbered core ports. One purple cable goes to the management switch.
+  // ---- network cables -------------------------------------------------
+  // Every network cable is a wire in its rack: r.wires = [{ i, c, a, b, h, p }].
+  //   c     cable type (CABLES)
+  //   a, b  what each end is plugged into, or null for an end that hangs loose. End keys:
+  //         j:<server>:<n> server jack        s:<switch>:<n> switch port     u:<switch>:<n> switch uplink port
+  //         n:<panel>:<n>  patch panel port   c:<core>:<n>   core switch port
+  //         <switch> is A (primary), B (backup) or the id of an extra switch.
+  //   h     hooks it runs through, in order from a (left out = the tidy automatic path)
+  //   p     what was paid for it, paid back when it is taken out (left out when it came free in a kit or an old save)
+  // rewire() follows the wires and works out what the rest of the rules read: d.links, switch ports and up, r.net, st.cables.
   const CORE_PORTS = 32, PATCH = { cat6: 10, dac: 25, mmf: 60, smf: 120 }, MGMT_PATCH = 8;
+  const WIRE_PRICE = (k, c) => (/^[uc]:/.test(k || '') ? CABLES[c].price : PATCH[c]);
   const jackCount = m => ['G', 'S'].includes(cat(m).app) ? 4 : 2;
-  const sw = (r, k) => k === 'B' ? r.torB : r.tor;
+  const swKeyOf = (r, k) => { if (r.tor && r.tor.id === k) return 'A'; if (k === 'B' || (r.torB && r.torB.id === k)) return 'B'; return (r.xsw || []).some(s => s.id === k) ? k : 'A'; };
+  const sw = (r, k) => { k = swKeyOf(r, k); return k === 'A' ? r.tor : k === 'B' ? r.torB : r.xsw.find(s => s.id === k); };
+  const swSide = (r, k) => { k = swKeyOf(r, k); return k === 'A' || k === 'B' ? k : sw(r, k).side || 'B'; };
+  // [key, switch] pairs that work as primary (A) or backup (B)
+  const sideSw = (r, side) => [['A', r.tor], ['B', r.torB]].concat((r.xsw || []).map(s => [s.id, s])).filter(([k, s]) => s && swSide(r, k) === side);
+  const panels = r => (r.gear || []).filter(x => cat(x.model).kind === 'panel');
   const coreOk = (st, cid) => { const c = st.cores.find(x => x.id === cid); return !!c && !c.broken; };
   const swUp = (st, r, k) => { const s = sw(r, k); return !!s && !s.broken && s.up.some(u => u && coreOk(st, u.core)); };
+  const rackUp = (st, r) => allSw(r).some(s => !s.broken && s.up.some(u => u && coreOk(st, u.core)));
   const nicGbps = d => PARTS.nic[(d.parts || {}).nic || 0].gbps;
   const bestCable = g => g <= 10 ? 'cat6' : g <= 25 ? 'dac' : g <= 100 ? 'mmf' : 'smf';
   function linkGbps(r, d, L) { const s = sw(r, L.sw); return s ? Math.min(nicGbps(d), CABLES[L.ctype].gbps, cat(s.model).gbps) : 0; }
   function syncPatch(d) { const L = (d.links || []).find(x => x); d.patch = L ? L.port : null; if (L) d.nic = L.ctype; }
-  function patchJack(st, devId, jack, k, port, ctype) {
+
+  // --- ends ---
+  const splitEnd = k => { const i = k.indexOf(':'), j = k.lastIndexOf(':'); return { t: k.slice(0, i), id: k.slice(i + 1, j), n: +k.slice(j + 1) }; };
+  const endDev = k => (k ? splitEnd(k).id : null);
+  const isEnd = (w, pre) => !!((w.a && w.a.startsWith(pre)) || (w.b && w.b.startsWith(pre)));
+  const wireAt = (r, k) => (r.wires || []).find(w => w.a === k || w.b === k) || null;
+  const wireBy = (r, wid) => (r.wires || []).find(w => w.i === wid) || null;
+  // is this a real port on this rack (or on a core at its site)?
+  function endOk(st, r, k) {
+    if (typeof k !== 'string' || !/^[jsunc]:.+:\d+$/.test(k)) return false; const { t, id: q, n } = splitEnd(k);
+    if (t === 'j') { const d = r.bays.find(x => x && x.id === q); return !!d && n < jackCount(d.model); }
+    if (t === 's' || t === 'u') { const s = q === 'A' ? r.tor : q === 'B' ? r.torB : (r.xsw || []).find(x => x.id === q); return !!s && n < (t === 's' ? s.ports.length : s.up.length); }
+    if (t === 'n') { const x = panels(r).find(y => y.id === q); return !!x && n < cat(x.model).pairs * 2; }
+    return st.cores.some(c => c.id === q && c.site === r.site) && n < CORE_PORTS;
+  }
+  const freePort = (st, r, k) => endOk(st, r, k) && (k[0] === 'c' ? corePortFree(st, splitEnd(k).id, splitEnd(k).n) : !wireAt(r, k));
+  // which kinds of port a cable may join: servers to switches, uplinks to cores, and either one through a patch panel
+  const JOIN = { j: 'sn', s: 'jn', u: 'cn', c: 'un', n: 'jsucn' };
+  const joins = (a, b) => !!a && !!b && a !== b && JOIN[a[0]].includes(b[0]) && !(a[0] === 'n' && b[0] === 'n' && panelMate(a) === b);
+  // a patch panel port on the top row is joined to the port right under it
+  function panelMate(k) { const e = splitEnd(k), p = CATALOG.panel1.pairs; return `n:${e.id}:${e.n < p ? e.n + p : e.n - p}`; }
+
+  // --- SFP modules: fiber needs one clicked into every port it plugs into. Copper and DAC need none, and panels take fiber bare. ---
+  const needMod = (k, ctype) => (k && k[0] !== 'n' && CABLES[ctype] ? CABLES[ctype].optic : null);
+  function modHome(st, r, k) { if (k[0] === 'c') { const e = splitEnd(k), c = st.cores.find(x => x.id === e.id); if (!c) return [null]; return [c.mods = c.mods || {}, e.n]; } return [r.mods = r.mods || {}, k]; }
+  const modAt = (st, r, k) => { if (k[0] === 'c') { const e = splitEnd(k), c = st.cores.find(x => x.id === e.id); return (c && c.mods && c.mods[e.n]) || null; } return (r.mods || {})[k] || null; };
+  // click a module into an empty port: from your stock, or bought on the spot (Pro networking only uses stock)
+  function fitModule(st, rackId, k, kind) {
+    const r = rack(st, rackId); if (!r || !['q100', 'q400'].includes(kind) || !freePort(st, r, k) || k[0] === 'n' || modAt(st, r, k) === kind) return false;
+    if (st.optics[kind] > 0) st.optics[kind]--; else if (st.pro || !spend(st, OPTICS[kind].price)) return false;
+    const [home, slot] = modHome(st, r, k); if (home[slot]) st.optics[home[slot]]++; home[slot] = kind; return true;
+  }
+  function pullModule(st, rackId, k) { const r = rack(st, rackId); if (!r || !freePort(st, r, k)) return false; const [home, slot] = modHome(st, r, k); if (!home || !home[slot]) return false; st.optics[home[slot]]++; delete home[slot]; return true; }
+  // modules left in ports that go away return to your stock
+  function modsBack(st, r, pre) { Object.keys(r.mods || {}).forEach(k => { if (k.startsWith(pre)) { st.optics[r.mods[k]]++; delete r.mods[k]; } }); }
+
+  // --- plugging and unplugging ---
+  const cleanHooks = h => (Array.isArray(h) ? h.filter(x => /^([LR][0-6]|T:\w{1,4}:\d{1,3})$/.test(x)).slice(0, 24) : undefined);
+  /** '' when a cable of this type can plug into port k with its other end in `other` (null = nothing yet), else the reason. */
+  function canPlug(st, r, k, other, ctype) {
+    if (!endOk(st, r, k)) return 'no port'; if (!freePort(st, r, k)) return 'in use';
+    if (other && !joins(other, k)) return 'wrong port';
+    const m = needMod(k, ctype); return m && modAt(st, r, k) !== m ? 'module' : '';
+  }
+  /** Plug in a cable that runs from port a to port b through hooks. b may be null: that end hangs loose. */
+  function plugWire(st, rackId, a, b, ctype, hooks) { return addWire(st, rackId, a, b, ctype, hooks); }
+  function addWire(st, rackId, a, b, ctype, hooks, free) {
+    const r = rack(st, rackId); if (!r || !CABLES[ctype]) return null; if (canPlug(st, r, a, null, ctype)) return null; if (b != null && canPlug(st, r, b, a, ctype)) return null;
+    const p = WIRE_PRICE(/^[uc]/.test(b || '') ? b : a, ctype); if (!free && !spend(st, p)) return null;
+    const w = { i: id(st, 'w'), c: ctype, a, b: b == null ? null : b }, h = cleanHooks(hooks); if (h && h.length) w.h = h; if (!free) w.p = p;
+    (r.wires = r.wires || []).push(w); rewire(st, r, [a, b]); return w;
+  }
+  /** Pull one end ('a' or 'b') out of its port. The other end stays plugged in and the loose end hangs from the last hook. */
+  function unplugEnd(st, rackId, wid, end) {
+    const r = rack(st, rackId), w = r && wireBy(r, wid); if (!w || (end !== 'a' && end !== 'b') || !w[end]) return false;
+    const was = [w.a, w.b]; if (!w[end === 'a' ? 'b' : 'a']) return removeWire(st, rackId, wid);
+    w[end] = null; rewire(st, r, was); return true;
+  }
+  /** Plug the loose end of a cable into port k. hooks is its whole new path from end a, or left out to keep the old one. */
+  function replugWire(st, rackId, wid, k, hooks) {
+    const r = rack(st, rackId), w = r && wireBy(r, wid); if (!w || (w.a && w.b)) return false; const other = w.a || w.b;
+    if (canPlug(st, r, k, other, w.c)) return false; if (w.a) w.b = k; else w.a = k;
+    if (hooks !== undefined) { const h = cleanHooks(hooks); if (h && h.length) w.h = h; else delete w.h; } rewire(st, r, [w.a, w.b]); return true;
+  }
+  /** Take a whole cable out. It goes back on the reel, so you get back what you paid for it. */
+  function removeWire(st, rackId, wid) {
+    const r = rack(st, rackId), w = r && wireBy(r, wid); if (!w) return false; dropWires(st, r, x => x === w); return true;
+  }
+  function dropWires(st, r, test) {
+    const gone = (r.wires || []).filter(test); if (!gone.length) return 0; r.wires = r.wires.filter(w => !gone.includes(w));
+    gone.forEach(w => { if (w.p) { st.money += w.p; st.ledger.spent -= w.p; } });
+    rewire(st, r, gone.flatMap(w => [w.a, w.b])); return gone.length;
+  }
+  // follow the wires from one port to the switch port or core port at the far end; the slowest cable on the way sets the speed
+  function wireTrace(r, k) {
+    const seen = new Set(); let at = k, ctype = null; const ids = [];
+    for (let i = 0; i < 24; i++) {
+      const w = wireAt(r, at); if (!w || seen.has(w.i)) return null; seen.add(w.i); ids.push(w.i);
+      if (!ctype || CABLES[w.c].gbps < CABLES[ctype].gbps) ctype = w.c; const far = w.a === at ? w.b : w.a; if (!far) return null;
+      if (far[0] !== 'n') return { end: far, ctype, ids }; at = panelMate(far);
+    }
+    return null;
+  }
+  /** Work out links, switch ports and uplinks from the wires. touched: ends that just changed (those servers lose their old-save network pass). */
+  function rewire(st, r, touched) {
+    (touched || []).forEach(k => { if (k && k[0] === 'j') { const d = r.bays.find(x => x && x.id === endDev(k)); if (d) delete d.legacyNet; } });
+    allSw(r).forEach(s => { s.ports.fill(null); s.up.fill(null); });
+    r.bays.forEach(d => { if (!d || cat(d.model).kind !== 'server') return; const n = jackCount(d.model); d.links = Array(n).fill(null);
+      for (let j = 0; j < n; j++) { const t = wireTrace(r, `j:${d.id}:${j}`); if (!t || t.end[0] !== 's') continue; const e = splitEnd(t.end), s = sw(r, e.id); if (!s) continue; d.links[j] = { sw: e.id, port: e.n, ctype: t.ctype }; s.ports[e.n] = d.id; }
+      syncPatch(d); });
+    st.cables = st.cables.filter(c => !(c.rack === r.id && c.type === 'net'));
+    [['A', r.tor], ['B', r.torB]].concat((r.xsw || []).map(s => [s.id, s])).forEach(([k, s]) => { if (!s) return; for (let n = 0; n < s.up.length; n++) { const t = wireTrace(r, `u:${k}:${n}`); if (!t || t.end[0] !== 'c') continue; const e = splitEnd(t.end);
+      s.up[n] = { core: e.id, port: e.n, ctype: t.ctype }; st.cables.push({ rack: r.id, type: 'net', to: e.id, ctype: t.ctype, up: n, port: e.n, sw: k }); } });
+    syncNet(r);
+  }
+  // panel buttons, kits and moves: put modules in the ports that still need one, then plug the cable in.
+  // buy: may buy missing modules (not in Pro networking). free: everything is in the box.
+  function runWire(st, r, a, b, ctype, o) {
+    o = o || {}; if (!endOk(st, r, a) || !endOk(st, r, b) || !freePort(st, r, a) || !freePort(st, r, b) || !joins(a, b)) return false;
+    const m = needMod('s', ctype), miss = [a, b].filter(k => needMod(k, ctype) && modAt(st, r, k) !== m), from = m ? Math.min(miss.length, st.optics[m]) : 0, short = miss.length - from;
+    if (!o.free && short && (st.pro || o.stockOnly)) return false;
+    if (!o.free && st.money < WIRE_PRICE(b, ctype) + (short ? short * OPTICS[m].price : 0)) return false;
+    miss.forEach(k => { const [home, slot] = modHome(st, r, k); if (o.free) { if (home[slot]) st.optics[home[slot]]++; home[slot] = m; } else fitModule(st, r.id, k, m); });
+    return !!addWire(st, r.id, a, b, ctype, null, o.free);
+  }
+  function patchJack(st, devId, jack, k, port, ctype) { return patchPort(st, devId, jack, k, port, ctype, {}); }
+  function patchPort(st, devId, jack, k, port, ctype, o) {
     const r = rackOf(st, devId), d = device(st, devId); if (!r || !d || cat(d.model).kind !== 'server') return false;
-    k = k === 'B' ? 'B' : 'A'; const s = sw(r, k); if (!s) return false;
-    if (!d.links) d.links = Array(jackCount(d.model)).fill(null);
-    if (jack == null) jack = d.links.indexOf(null); if (!(jack >= 0 && jack < d.links.length)) return false;
-    if (port == null) port = s.ports.indexOf(null); if (!(port >= 0 && port < s.ports.length) || s.ports[port]) return false;
-    if (!CABLES[ctype]) ctype = bestCable(Math.min(nicGbps(d), cat(s.model).gbps));
-    if (!spend(st, PATCH[ctype])) return false;
-    unpatchJack(st, devId, jack); s.ports[port] = d.id; d.links[jack] = { sw: k, port, ctype }; delete d.legacyNet; syncPatch(d); return true;
+    k = swKeyOf(r, k); const s = sw(r, k); if (!s) return false; const key = j => `j:${d.id}:${j}`, pk = n => `s:${k}:${n}`;
+    if (jack == null) jack = d.links.findIndex((L, j) => !wireAt(r, key(j))); if (!(jack >= 0 && jack < jackCount(d.model))) return false;
+    if (port == null) port = s.ports.findIndex((p, n) => !wireAt(r, pk(n))); if (!(port >= 0 && port < s.ports.length) || wireAt(r, pk(port))) return false;
+    const old = wireAt(r, key(jack)); if (old) removeWire(st, r.id, old.i);
+    if (CABLES[ctype]) return runWire(st, r, key(jack), pk(port), ctype, o);
+    // no type named: the fastest cable that works with the modules you have, else DAC, which needs none
+    const best = bestCable(Math.min(nicGbps(d), cat(s.model).gbps));
+    if (!CABLES[best].optic) return runWire(st, r, key(jack), pk(port), best, o);
+    return runWire(st, r, key(jack), pk(port), best, Object.assign({ stockOnly: true }, o)) || runWire(st, r, key(jack), pk(port), 'dac', o);
   }
-  function unpatchJack(st, devId, jack) {
-    const r = rackOf(st, devId), d = device(st, devId); if (!r || !d || !d.links || !d.links[jack]) return false;
-    const L = d.links[jack], s = sw(r, L.sw); if (s && s.ports[L.port] === d.id) s.ports[L.port] = null; d.links[jack] = null; delete d.legacyNet; syncPatch(d); return true;
-  }
+  function unpatchJack(st, devId, jack) { const r = rackOf(st, devId), w = r && wireAt(r, `j:${devId}:${jack}`); return w ? removeWire(st, r.id, w.i) : false; }
   // older one-cable calls: jack 1 into the primary switch
   function patchServer(st, devId, port, ctype) { return patchJack(st, devId, 0, 'A', port, ctype); }
-  function unpatchServer(st, devId) { const d = device(st, devId); if (!d || !d.links || !d.links.some(x => x)) return false; d.links.forEach((L, j) => L && unpatchJack(st, devId, j)); return true; }
+  function unpatchServer(st, devId) { const r = rackOf(st, devId); return !!r && dropWires(st, r, w => isEnd(w, 'j:' + devId + ':')) > 0; }
+  // management cables are purple, run by themselves and cost nothing
   function patchMgmt(st, devId, port) {
     const r = rackOf(st, devId), d = device(st, devId); if (!r || !r.mgmt || !d || cat(d.model).kind !== 'server') return false;
     if (port == null) port = r.mgmt.ports.indexOf(null); if (!(port >= 0 && port < r.mgmt.ports.length) || r.mgmt.ports[port]) return false;
-    if (!spend(st, MGMT_PATCH)) return false; unpatchMgmt(st, devId); r.mgmt.ports[port] = d.id; d.mg = port; return true;
+    unpatchMgmt(st, devId); r.mgmt.ports[port] = d.id; d.mg = port; return true;
   }
   function unpatchMgmt(st, devId) { const r = rackOf(st, devId), d = device(st, devId); if (!r || !d || d.mg == null) return false; if (r.mgmt && r.mgmt.ports[d.mg] === d.id) r.mgmt.ports[d.mg] = null; d.mg = null; return true; }
-  function mgmtUplink(st, rackId) { const r = rack(st, rackId); if (!r || !r.mgmt || r.mgmt.wired || !st.sites[r.site].gear.mgmtcore || !spend(st, 30)) return false; r.mgmt.wired = true; say(st, `Rack ${r.label}: management switch linked to the management core at the NOC desk`, 'good'); return true; }
-  // even jacks go to the primary switch, odd jacks to the backup (when there is one), plus the purple management cable
-  function patchAll(st, rackId) { const r = rack(st, rackId); if (!r || (!r.tor && !r.torB && !r.mgmt)) return 0; let n = 0;
-    r.bays.forEach(d => { if (!d) return; let did = false; if (!d.links) d.links = Array(jackCount(d.model)).fill(null);
-      d.links.forEach((L, j) => { if (L) return; const k = j % 2 ? 'B' : 'A'; if (sw(r, k) && patchJack(st, d.id, j, k)) did = true; });
-      if (r.mgmt && d.mg == null && patchMgmt(st, d.id)) did = true; if (did) n++; }); return n; }
+  function mgmtUplink(st, rackId) { const r = rack(st, rackId); if (!r || !r.mgmt || r.mgmt.wired || !st.sites[r.site].gear.mgmtcore) return false; r.mgmt.wired = true; return true; }
+  // plug in every management cable this rack is missing, and its line to the management core
+  function autoMgmt(st, r) { if (!r.mgmt) return; r.bays.forEach(d => { if (d && d.mg == null) patchMgmt(st, d.id); }); mgmtUplink(st, r.id); }
+  // even jacks go to a primary switch, odd jacks to a backup (when there is one). Extra switches take over when the first is full.
+  function patchAll(st, rackId) { return patchRack(st, rackId); }
+  function patchRack(st, rackId, free) { const r = rack(st, rackId); if (!r) return 0; let n = 0; const o = free ? { free: true } : {}; autoMgmt(st, r); if (!allSw(r).length) return 0;
+    r.bays.forEach(d => { if (!d || cat(d.model).kind !== 'server') return; let did = false;
+      for (let j = 0; j < jackCount(d.model); j++) { if (wireAt(r, `j:${d.id}:${j}`)) continue;
+        const to = sideSw(r, j % 2 ? 'B' : 'A').find(([k, s]) => s.ports.some((p, q) => !wireAt(r, `s:${k}:${q}`))); if (to && patchPort(st, d.id, j, to[0], null, null, o)) did = true; }
+      if (did) n++; }); return n; }
   // what the network gives one server right now
   function netOf(st, r, d) {
-    if (d.legacyNet) { const up = swUp(st, r, 'A') || swUp(st, r, 'B'); return { up, gbps: up ? Infinity : 0, dual: true, a: 1, b: 1 }; }
-    let a = 0, b = 0; (d.links || []).forEach(L => { if (!L || !swUp(st, r, L.sw)) return; const g = linkGbps(r, d, L); if (L.sw === 'A') a += g; else b += g; });
+    if (d.legacyNet) { const up = rackUp(st, r); return { up, gbps: up ? Infinity : 0, dual: true, a: 1, b: 1 }; }
+    let a = 0, b = 0; (d.links || []).forEach(L => { if (!L || !swUp(st, r, L.sw)) return; const g = linkGbps(r, d, L); if (swSide(r, L.sw) === 'A') a += g; else b += g; });
     const gbps = st.failover === 'share' ? a + b : a > 0 ? a : r.fo > 0 ? 0 : b;
     return { up: gbps > 0, gbps, dual: a > 0 && b > 0, a, b };
   }
@@ -334,8 +461,8 @@ const root = {};
     return true;
   }
   function setupAll(st, rackId, remote) { const r = rack(st, rackId); if (!r) return 0; let n = 0; r.bays.forEach(d => { if (d && serverOp(st, d.id, 'setup', remote)) n++; }); return n; }
-  const allSw = r => [r.tor, r.torB].filter(Boolean);
-  function corePortFree(st, coreId, port) { return port >= 0 && port < CORE_PORTS && !st.racks.some(r => allSw(r).some(s => s.up.some(u => u && u.core === coreId && u.port === port))); }
+  const allSw = r => [r.tor, r.torB].concat(r.xsw || []).filter(Boolean);
+  function corePortFree(st, coreId, port) { if (!(port >= 0 && port < CORE_PORTS)) return false; const k = 'c:' + coreId + ':' + port; return !st.racks.some(r => wireAt(r, k)); }
   const nextCorePort = (st, coreId) => { for (let p = 0; p < CORE_PORTS; p++) if (corePortFree(st, coreId, p)) return p; return -1; };
   function syncNet(r) { r.net = []; r.netType = {}; allSw(r).forEach(s => s.up.forEach(u => { if (u && !r.net.includes(u.core)) { r.net.push(u.core); r.netType[u.core] = u.ctype; } })); }
   // Prebuilt servers cost the catalog price and ship with dual PSUs. Self-built: 75%, single PSU, assembled on site.
@@ -346,12 +473,13 @@ const root = {};
     const n = uOf(model); if (bay == null) bay = freeU(r, n);
     if (bay < 0 || !fitsAt(r, bay, n)) return null;
     if (!free && !spend(st, self ? selfPrice(model) : cat(model).price)) return null;
-    const d = mkDevice(st, model, self); if (self) { d.buildLeft = BUILD_SECS; d.buildWhat = 'build'; } r.bays[bay] = d; return d;
+    const d = mkDevice(st, model, self); if (self) { d.buildLeft = BUILD_SECS; d.buildWhat = 'build'; } r.bays[bay] = d; autoMgmt(st, r); return d;
   }
   const torModel = t => t === true ? 'tor1' : t;
+  const cfgUnits = cfg => cfg.bays.reduce((a, b) => a + (b ? uOf(b.m) : 0), 0) + (cfg.tor ? 1 : 0) + (cfg.torB ? 1 : 0) + (cfg.mgmt ? 1 : 0);
   function kitPrice(cfg) { return cat(cfg.model).price + (cfg.tor ? cat(torModel(cfg.tor)).price : 0) + (cfg.torB ? cat(torModel(cfg.torB)).price : 0) + (cfg.mgmt ? cat('mgmt1').price : 0) + cfg.bays.reduce((a, b) => a + (b ? (b.self ? selfPrice(b.m) : cat(b.m).price) : 0), 0) + 150; }
   function orderKit(st, cfg, site) {
-    if (!unlocked(st, cfg.model) || cfg.bays.some(b => b && !unlocked(st, b.m)) || cfg.bays.reduce((a, b) => a + (b ? uOf(b.m) : 0), 0) > RACK_U) return null;
+    if (!unlocked(st, cfg.model) || cfg.bays.some(b => b && !unlocked(st, b.m)) || cfgUnits(cfg) > RACK_U) return null;
     if (!spend(st, kitPrice(cfg))) return null;
     const k = { id: id(st, 'K'), cfg: JSON.parse(JSON.stringify(cfg)), site, readyAt: st.t + 20 }; st.kits.push(k);
     say(st, 'Rack kit ordered. Delivery to the loading dock in 20 s.'); return k;
@@ -359,24 +487,31 @@ const root = {};
   function placeKit(st, kid, zone, slot) {
     const k = st.kits.find(x => x.id === kid); if (!k || st.t < k.readyAt || !slotFree(st, zone, slot) || zoneSite(zone) !== k.site) return null;
     const r = newRack(st, k.cfg.model, zone, slot); r.blanks = true; st.racks.push(r);
-    if (k.cfg.tor) r.tor = mkDevice(st, torModel(k.cfg.tor));
-    if (k.cfg.torB) r.torB = mkDevice(st, torModel(k.cfg.torB)); if (k.cfg.mgmt) r.mgmt = mkDevice(st, 'mgmt1');
+    [['tor', torModel(k.cfg.tor)], ['torB', torModel(k.cfg.torB)], ['mgmt', k.cfg.mgmt && 'mgmt1']].forEach(([key, m]) => { if (m) { r[key] = mkDevice(st, m); r[key].u = 0; r[key].u = freeUTop(r, 1) + 1; } });
     k.cfg.bays.forEach(b => { if (b) installServer(st, r.id, b.m, null, b.self, true); });
-    { const m = st.money, sp = st.ledger.spent; patchAll(st, r.id); st.money = m; st.ledger.spent = sp; }   // kit cables are in the box
+    patchRack(st, r.id, true);   // kit cables and modules are in the box
     st.kits = st.kits.filter(x => x !== k); say(st, 'Rack kit unpacked into ' + r.label + ' (blanking panels included)', 'good'); return r;
   }
-  // side: 'A' primary (default) or 'B' backup. A management switch model goes in its own slot under the two ToRs.
-  function installSwitch(st, rackId, model, side) {
-    model = model || 'tor1'; const r = rack(st, rackId); if (!r || !unlocked(st, model)) return null;
-    if (cat(model).kind === 'mgmt') { if (r.mgmt || !spend(st, cat(model).price)) return null; r.mgmt = mkDevice(st, model); return r.mgmt; }
-    if (cat(model).kind !== 'switch') return null;
-    const key = side === 'B' ? 'torB' : 'tor', k = side === 'B' ? 'B' : 'A', old = r[key];
+  // side: 'A' primary (default) or 'B' backup, swapped in place when that switch is already there. 'XA' and 'XB' add one more
+  // primary or backup switch. A management switch model has its own role. u = the unit to mount it in (left out = the highest free one).
+  function installSwitch(st, rackId, model, side, u) {
+    model = model || 'tor1'; const r = rack(st, rackId); if (!r || !unlocked(st, model)) return null; const mg = cat(model).kind === 'mgmt';
+    if (mg ? r.mgmt : cat(model).kind !== 'switch') return null;
+    const extra = !mg && (side === 'XA' || side === 'XB'), key = mg ? 'mgmt' : side === 'B' ? 'torB' : 'tor', k = side === 'B' ? 'B' : 'A', old = !extra && r[key];
     if (old && old.model === model) return null;
+    const at = old ? old.u - 1 : u != null ? Math.round(u) - 1 : freeUTop(r, uOf(model)); if (!old && !fitsAt(r, at, uOf(model))) return null;
     if (!spend(st, cat(model).price)) return null;
-    const s = r[key] = mkDevice(st, model);
-    if (old) { s.up = old.up; r.bays.forEach(d => d && (d.links || []).forEach((L, j) => { if (!L || L.sw !== k) return; if (L.port < s.ports.length) s.ports[L.port] = d.id; else { d.links[j] = null; syncPatch(d); } })); }
-    return s;
+    const s = mkDevice(st, model); s.u = at + 1; if (extra) { s.side = side[1]; (r.xsw = r.xsw || []).push(s); } else r[key] = s;
+    if (mg) { autoMgmt(st, r); return s; }
+    // a swap keeps every cable whose port exists on the new switch
+    if (old) { const gone = e => e && e.startsWith(`s:${k}:`) && +e.split(':')[2] >= s.ports.length; dropWires(st, r, w => gone(w.a) || gone(w.b)); Object.keys(r.mods || {}).forEach(m => { if (gone(m)) modsBack(st, r, m); }); }
+    rewire(st, r); return s;
   }
+  // extra switches can work on the primary or the backup side
+  function setSwitchSide(st, rackId, sid2, side) { const r = rack(st, rackId), s = r && (r.xsw || []).find(x => x.id === sid2); if (!s || !['A', 'B'].includes(side) || s.side === side) return false; s.side = side; return true; }
+  /** Mount a 2U patch panel: the port on top is joined to the port under it, so a server and a switch can meet there. */
+  function buyPanel(st, rackId, u, model) { model = model || 'panel1'; const r = rack(st, rackId); if (!r || !CATALOG[model] || cat(model).kind !== 'panel') return null; const n = uOf(model), at = u != null ? Math.round(u) - 1 : freeUTop(r, n);
+    if (!fitsAt(r, at, n) || !spend(st, cat(model).price)) return null; const x = { id: id(st, 'N'), model, u: at + 1, age: 0 }; (r.gear = r.gear || []).push(x); say(st, `${cat(model).name} mounted in ${r.label} at U${at + 1}`, 'good'); return x; }
   function fitBlanks(st, rackId) { const r = rack(st, rackId); if (!r || r.blanks || !spend(st, BLANK_PRICE)) return false; r.blanks = true; say(st, 'Blanking panels fitted in ' + r.label); return true; }
   function turnRack(st, rackId) { const r = rack(st, rackId); if (!r || !spend(st, 100)) return false; r.face = -r.face; say(st, `Rack ${r.label} turned around`); return true; }
   function buyContainment(st, zid) { const z = ZONES.find(x => x.id === zid); if (!z || st.contain[zid] || st.level < CONTAIN_LVL || !st.zones[zid] || !spend(st, CONTAIN_PRICE)) return false; st.contain[zid] = true; say(st, z.name + ': cold-aisle containment doors installed', 'good'); return true; }
@@ -392,7 +527,7 @@ const root = {};
   function buyNetGear(st, site, model) {
     const S = st.sites[site]; if (!S.open || !unlocked(st, model) || S.gear[model]) return false;
     if (model === 'spine2' && !S.gear.spine1) return false;
-    if (!spend(st, cat(model).price)) return false; S.gear[model] = true; say(st, `${siteLabel(site)}: ${cat(model).name} installed`, 'good'); return true;
+    if (!spend(st, cat(model).price)) return false; S.gear[model] = true; if (model === 'mgmtcore') st.racks.forEach(r => r.site === site && autoMgmt(st, r)); say(st, `${siteLabel(site)}: ${cat(model).name} installed`, 'good'); return true;
   }
   function buyFirewall(st, model, site, rackId, u) {
     model = model || 'fw1'; site = site || 'garage';
@@ -403,7 +538,7 @@ const root = {};
     if (rackId) { if (!r || r.site !== site) return null; at = u != null ? u - 1 : freeUTop(r, nu); if (!fitsAt(r, at, nu)) return null; }
     if (!unlocked(st, model) || !st.sites[site].open || st.fws.filter(f => f.site === site).length >= 2 || !spend(st, cat(model).price)) return null;
     const f = { id: id(st, 'F'), model, site, broken: false, age: 0 }; st.fws.push(f);
-    if (r) { f.rack = r.id; (r.gear = r.gear || []).push({ id: f.id, model, u: at + 1 }); say(st, `${cat(model).name} mounted in ${r.label} at U${at + 1} under the switches, cabled and powered from the rack`, 'good'); }
+    if (r) { f.rack = r.id; (r.gear = r.gear || []).push({ id: f.id, model, u: at + 1 }); say(st, `${cat(model).name} mounted in ${r.label} at U${at + 1}, cabled and powered from the rack`, 'good'); }
     const n = st.fws.filter(x => x.site === site).length; say(st, n === 2 ? `${cat(model).name} added: HA pair, the standby takes over if one fails` : `${cat(model).name} online`, 'good'); return f;
   }
   /** Mount a firewall that sits on the demarc wall into a rack (free), or take it back out. */
@@ -421,11 +556,13 @@ const root = {};
       const model = i >= 0 ? r.bays[i].model : gx.model, n = uOf(model), at = u != null ? Math.round(u) - 1 : freeU(r, n, devId);
       if (!fitsAt(r, at, n, devId)) return false; if (i >= 0) { if (at === i) return true; const d = r.bays[i]; r.bays[i] = null; r.bays[at] = d; } else gx.u = at + 1;
       say(st, `Moved ${cat(model).name} in ${r.label} to U${at + 1}`); return true; }
+    for (const r of st.racks) { const s = rackSw(r).find(x => x.id === devId); if (!s) continue; const n = uOf(s.model), at = u != null ? Math.round(u) - 1 : freeUTop(r, n, devId);
+      if (!fitsAt(r, at, n, devId)) return false; s.u = at + 1; say(st, `Moved ${cat(s.model).name} in ${r.label} to U${s.u}`); return true; }
     return false; }
-  /** Slide everything down so the free space sits together at the top. */
-  function compactRack(st, rackId) { const r = rack(st, rackId); if (!r) return false; const items = [];
-    r.bays.forEach((d, i) => d && items.push({ at: i, d })); (r.gear || []).forEach(x => items.push({ at: x.u - 1, x })); items.sort((a, b) => a.at - b.at);
-    r.bays = Array(RACK_U).fill(null); let p = 0; items.forEach(it => { const n = uOf((it.d || it.x).model); if (it.d) r.bays[p] = it.d; else it.x.u = p + 1; p += n; }); return true; }
+  /** Slide servers, firewalls and rack UPSes down into the lowest gaps. Switches and patch panels stay where you mounted them. */
+  function compactRack(st, rackId) { const r = rack(st, rackId); if (!r) return false; const items = [], stay = [];
+    r.bays.forEach((d, i) => d && items.push({ at: i, d })); (r.gear || []).forEach(x => (cat(x.model).kind === 'panel' ? stay.push(x) : items.push({ at: x.u - 1, x }))); items.sort((a, b) => a.at - b.at);
+    r.bays = Array(RACK_U).fill(null); r.gear = stay; items.forEach(it => { const at = freeU(r, uOf((it.d || it.x).model)); if (it.d) r.bays[at] = it.d; else { it.x.u = at + 1; r.gear.push(it.x); } }); return true; }
   function unlockZone(st, zid) {
     const z = ZONES.find(z => z.id === zid); if (!z || st.zones[zid] || st.level < z.lvl || !st.sites[z.site].open) return false;
     if (!spend(st, z.price)) return false; st.zones[zid] = true; say(st, z.name + ' unlocked', 'good'); return true;
@@ -437,7 +574,7 @@ const root = {};
     say(st, `${z.name}: floor extended to ${zoneSlots(st, zid)} rack slots`, 'good'); return true;
   }
   function buyOptic(st, kind, n) { n = n || 1; const o = OPTICS[kind]; if (!o || !spend(st, o.price * n)) return false; st.optics[kind] += n; return true; }
-  // Pro networking: optics come from your stock. Simple: their price is added to the cable or link.
+  // internet links. Pro networking: optics come from your stock. Simple: their price is added to the link.
   function useOptics(st, kind, n) {
     if (!kind) return true;
     if (st.pro) { if (st.optics[kind] < n) return false; st.optics[kind] -= n; return true; }
@@ -453,20 +590,17 @@ const root = {};
     else if (type === 'net') {
       ctype = ctype || 'cat6'; const C = CABLES[ctype]; if (!C) return false;
       const T = sw(r, side); if (!T || !st.cores.some(c => c.id === targetId && c.site === r.site)) return false;
-      const up = upPort != null ? upPort : T.up.indexOf(null); if (up < 0 || up > 3 || T.up[up]) return false;
-      const cp = corePort != null ? corePort : nextCorePort(st, targetId); if (!corePortFree(st, targetId, cp)) return false;
-      if (st.money < C.price + opticCost(st, C.optic, 2)) return false; if (!useOptics(st, C.optic, 2)) return false; spend(st, C.price);
-      T.up[up] = { core: targetId, port: cp, ctype }; syncNet(r);
-      st.cables.push({ rack: rackId, type, to: targetId, ctype, up, port: cp, sw: side === 'B' ? 'B' : 'A' }); return true;
+      const k = swKeyOf(r, side), up = upPort != null ? upPort : T.up.findIndex((u, i) => !wireAt(r, `u:${k}:${i}`)); if (!(up >= 0 && up < T.up.length)) return false;
+      const cp = corePort != null ? corePort : nextCorePort(st, targetId);
+      return runWire(st, r, `u:${k}:${up}`, `c:${targetId}:${cp}`, ctype);
     } else return false;
-    st.cables.push({ rack: rackId, type, to: targetId, ctype: type === 'net' ? ctype : undefined });
+    st.cables.push({ rack: rackId, type, to: targetId });
     return true;
   }
   function unplug(st, rackId, type, targetId, side) {
     const r = rack(st, rackId); if (!r) return;
     if (type === 'power') { [0, 1].forEach(i => { if (r.feeds[i] === targetId) untapRack(st, rackId, i ? 'B' : 'A'); }); return; } else if (type === 'cool') r.cool = null;
-    else { const k = side === 'B' ? 'B' : 'A', T = sw(r, k); if (!T) return; const up = typeof targetId === 'number' ? targetId : T.up.findIndex(u => u && u.core === targetId); if (up < 0 || !T.up[up]) return; T.up[up] = null; syncNet(r);
-      st.cables = st.cables.filter(c => !(c.rack === rackId && c.type === 'net' && c.up === up && (c.sw || 'A') === k)); return; }
+    else { const T = sw(r, side); if (!T) return; const up = typeof targetId === 'number' ? targetId : T.up.findIndex(u => u && u.core === targetId), w = up >= 0 && wireAt(r, `u:${swKeyOf(r, side)}:${up}`); if (w) removeWire(st, rackId, w.i); return; }
     st.cables = st.cables.filter(c => !(c.rack === rackId && c.type === type && (type === 'cool' || c.to === targetId)));
   }
 
@@ -647,8 +781,8 @@ const root = {};
   // ---- lookups --------------------------------------------------------
   function rack(st, rid) { return st.racks.find(r => r.id === rid); }
   function infra(st, iid) { return st.infra.find(x => x.id === iid); }
-  function device(st, did) { for (const r of st.racks) { if (r.tor && r.tor.id === did) return r.tor; if (r.torB && r.torB.id === did) return r.torB; if (r.mgmt && r.mgmt.id === did) return r.mgmt; for (const d of r.bays) if (d && d.id === did) return d; } return null; }
-  function rackOf(st, did) { return st.racks.find(r => (r.tor && r.tor.id === did) || (r.torB && r.torB.id === did) || (r.mgmt && r.mgmt.id === did) || r.bays.some(d => d && d.id === did)); }
+  function device(st, did) { for (const r of st.racks) { for (const s of rackSw(r)) if (s.id === did) return s; for (const d of r.bays) if (d && d.id === did) return d; } return null; }
+  function rackOf(st, did) { return st.racks.find(r => rackSw(r).some(s => s.id === did) || r.bays.some(d => d && d.id === did)); }
   const upsLive = u => !!u && !u.broken && !u.tripped && !u.out;
   // feeds: [A, B]. A dual-PSU server runs on either; a single-PSU server only on A.
   const rawFeed = (st, r, i) => upsLive(infra(st, r.feeds[i])) && !((r.taps || {})[i ? 'B' : 'A'] || {}).trip;
@@ -671,15 +805,15 @@ const root = {};
     if (!liveFeeds(st, r).length) { const u = infra(st, r.feeds[0] || r.feeds[1]); if (Object.values(r.taps || {}).some(t => t && t.trip)) return 'Tap box breaker tripped'; return u && u.tripped ? 'UPS tripped (overload)' : u && u.broken ? 'UPS failed' : 'Power lost (UPS battery empty)'; }
     if (!r.cool) return 'No cooling line';
     if (r.hot) return 'Thermal shutdown';
-    if (!r.tor && !r.torB) return 'No ToR switch'; if (allSw(r).every(s => s.broken)) return 'ToR switch failed';
+    if (!allSw(r).length) return 'No ToR switch'; if (allSw(r).every(s => s.broken)) return 'ToR switch failed';
     if (!r.net.length) return 'No network uplink';
-    if (!swUp(st, r, 'A') && !swUp(st, r, 'B')) return 'Uplink core down';
-    const order = st.racks.filter(x => x.site === r.site && x.net.length && (x.tor || x.torB) && x.feeds.some(f => f) && x.cool); const lim = gearRackLimit(st, r.site);
+    if (!rackUp(st, r)) return 'Uplink core down';
+    const order = st.racks.filter(x => x.site === r.site && x.net.length && allSw(x).length && x.feeds.some(f => f) && x.cool); const lim = gearRackLimit(st, r.site);
     if (order.indexOf(r) >= lim) return lim === 4 ? 'Needs an aggregation switch (over 4 racks)' : 'Needs spine switches (over 12 racks)';
     return '';
   }
   function devWatts(d) { if (!d || d.broken || d.off || (d.buildLeft > 0 && d.buildWhat !== 'reboot' && d.buildWhat !== 'setup')) return 0; return spec(d).watts * (0.35 + 0.65 * (d.util || 0)); }
-  const swWatts = r => [r.tor, r.torB, r.mgmt].reduce((a, s) => a + (s && !s.broken ? cat(s.model).watts : 0), 0);
+  const swWatts = r => rackSw(r).reduce((a, s) => a + (!s.broken ? cat(s.model).watts : 0), 0);
   const gearWatts = (st, r) => (r.gear || []).reduce((a, x) => { const c = cat(x.model); if (c.kind !== 'firewall') return a; const f = st && st.fws.find(q => q.id === x.id); return a + (f && f.broken ? 0 : c.watts || 0); }, 0);
   function rackWatts(r) { let w = swWatts(r) + gearWatts(null, r); r.bays.forEach(d => { w += devWatts(d); }); return w; }
   const rackWrong = r => r.face !== ROW_FACE[ZONES.find(x => x.id === r.zone).row];
@@ -726,7 +860,7 @@ const root = {};
 
   // ---- the tick -------------------------------------------------------
   function tick(st) {
-    if (st.v !== 3) migrate(st);
+    if (st.v !== 4) migrate(st);
     if (!st.sites.edge) addSites(st);
     if (!st.trays) { st.trays = {}; ZONES.forEach(z => { if (st.zones[z.id]) st.trays[z.id] = 2; }); }   // older saves keep full trays over the rows they already run
     st.t++; st.events = st.events || [];
@@ -829,7 +963,7 @@ const root = {};
       st.racks.filter(r => r.site === si.id).forEach(r => { let t = 0, pub = 0;
         r.bays.forEach(d => { if (!d || d.broken || d.buildLeft > 0) return; const s = spec(d); const g = (s.iops / 60000 + s.tb / 800) * (d.util || 0); t += g;
           if (targetsOf(d).some(x => { if (x === 'agent') return false; const c = st.customers.find(y => y.id === x.cust); return c && c.apps[x.app] && c.apps[x.app].ruleOk; })) pub += g; });
-        const upOf = k => { const T = sw(r, k); return T && !T.broken ? T.up.reduce((a, u) => a + (u && coreOk(st, u.core) ? Math.min(CABLES[u.ctype].gbps, cat(T.model).gbps * 4) : 0), 0) : 0; };
+        const upOf = k => sideSw(r, k).reduce((q, [, T]) => q + (T.broken ? 0 : T.up.reduce((a, u) => a + (u && coreOk(st, u.core) ? Math.min(CABLES[u.ctype].gbps, cat(T.model).gbps * 4) : 0), 0)), 0);
         const la = upOf('A'), lb = upOf('B'); const aUp = la > 0;
         if (r.aWas && !aUp && lb > 0 && st.failover !== 'share') { r.fo = FAILOVER_SECS; say(st, `Rack ${r.label}: primary switch lost. The backup takes over in ${FAILOVER_SECS} s.`, 'warn'); } else if (r.fo > 0) r.fo--; r.aWas = aUp;
         const link = Math.min(trayCap(st, r.zone), st.failover === 'share' ? la + lb : la > 0 ? la : lb);
@@ -846,7 +980,7 @@ const root = {};
 
     // 5. aging and failures (hot racks wear out twice as fast)
     const fail = (d, life, label) => { if (d.broken) return; d.age++; const p = 0.00012 * fm * (1 + 3 * Math.max(0, d.age / life - 0.6)) * (d.hotRun ? 2 : 1); if (R() < p) { d.broken = true; say(st, label + ' failed', 'bad'); st.events.push({ type: 'fail', id: d.id }); } };
-    st.racks.forEach(r => { if (r.tor) fail(r.tor, cat(r.tor.model).life, `ToR switch in ${r.label}`); if (r.torB) fail(r.torB, cat(r.torB.model).life, `Backup ToR switch in ${r.label}`); if (r.mgmt) fail(r.mgmt, cat(r.mgmt.model).life, `Management switch in ${r.label}`); r.bays.forEach((d, i) => { if (d) { d.hotRun = r.temp > 38; fail(d, cat(d.model).life, `${cat(d.model).name} in ${r.label} U${i + 1}`);
+    st.racks.forEach(r => { if (r.tor) fail(r.tor, cat(r.tor.model).life, `ToR switch in ${r.label}`); if (r.torB) fail(r.torB, cat(r.torB.model).life, `Backup ToR switch in ${r.label}`); (r.xsw || []).forEach(s => fail(s, cat(s.model).life, `Switch at U${s.u} in ${r.label}`)); if (r.mgmt) fail(r.mgmt, cat(r.mgmt.model).life, `Management switch in ${r.label}`); r.bays.forEach((d, i) => { if (d) { d.hotRun = r.temp > 38; fail(d, cat(d.model).life, `${cat(d.model).name} in ${r.label} U${i + 1}`);
       if (!d.broken && !d.hung && d.setup !== false && !d.off && R() < 0.00005 * fm) { d.hung = true; say(st, `${cat(d.model).name} in ${r.label} U${i + 1} stopped responding. It needs a reboot.`, 'bad'); } } }); });
     st.infra.forEach(x => fail(x, cat(x.model).life, `${cat(x.model).name} (${x.id})`));
     st.cores.forEach(c => fail(c, c.life, c.name));
@@ -855,7 +989,7 @@ const root = {};
     if (st.staff.techs) {
       const brokenIds = [];
       // technicians work from the management network: servers without a live management cable are skipped
-      st.racks.forEach(r => { [r.tor, r.torB, r.mgmt].forEach(s2 => s2 && s2.broken && brokenIds.push({ id: s2.id, site: r.site, kind: 'net' })); r.bays.forEach(d => d && d.broken && managed(st, r, d) && brokenIds.push({ id: d.id, site: r.site, kind: 'hw' })); });
+      st.racks.forEach(r => { rackSw(r).forEach(s2 => s2.broken && brokenIds.push({ id: s2.id, site: r.site, kind: 'net' })); r.bays.forEach(d => d && d.broken && managed(st, r, d) && brokenIds.push({ id: d.id, site: r.site, kind: 'hw' })); });
       techChores(st);
       st.infra.forEach(x => x.broken && brokenIds.push({ id: x.id, site: x.site, kind: 'pwr' })); st.cores.forEach(c => c.broken && brokenIds.push({ id: c.id, site: c.site, kind: 'net' })); st.fws.forEach(f => f.broken && brokenIds.push({ id: f.id, site: f.site, kind: 'net' }));
       tickTechs(st, brokenIds);
@@ -964,6 +1098,7 @@ const root = {};
     st.racks.forEach(r => {
       if (r.tor && r.tor.broken) add('dev:' + r.tor.id, 'repair', `ToR switch failed in ${r.label}`, r.site, 3);
       if (r.torB && r.torB.broken) add('dev:' + r.torB.id, 'repair', `Backup ToR switch failed in ${r.label}`, r.site, 5);
+      (r.xsw || []).forEach(s => { if (s.broken) add('dev:' + s.id, 'repair', `Switch at U${s.u} failed in ${r.label}`, r.site, 5); });
       if (r.mgmt && r.mgmt.broken) add('dev:' + r.mgmt.id, 'repair', `Management switch failed in ${r.label}`, r.site, 6);
       Object.keys(r.taps || {}).forEach(k => { if (r.taps[k] && r.taps[k].trip) add('tap:' + r.id + k, 'power', `Rack ${r.label} tap box ${k} tripped`, r.site, 2); });
       r.bays.forEach((d, i) => { if (d && d.hung && !d.broken) add('hung:' + d.id, 'repair', `${cat(d.model).name} not responding in ${r.label} U${i + 1}`, r.site, 3); });
@@ -1103,10 +1238,14 @@ const root = {};
   function sellDevice(st, devId) {
     for (const r of st.racks) {
       const i = r.bays.findIndex(d => d && d.id === devId);
-      if (i >= 0) { const d = r.bays[i], v = sellValue(st, d); unpatchServer(st, d.id); unpatchMgmt(st, d.id); st.jobs = (st.jobs || []).filter(j => j.dev !== d.id); r.bays[i] = null; st.money += v; st.ledger.sold = (st.ledger.sold || 0) + v; say(st, `Sold ${cat(d.model).name} for $${v.toLocaleString()}`, 'good'); return v; }
-      for (const key of ['tor', 'torB', 'mgmt']) if (r[key] && r[key].id === devId) { const T = r[key]; if (T.ports.some(p => p)) return 0; const v = sellValue(st, T); r[key] = null; syncNet(r); st.cables = st.cables.filter(c => !(c.rack === r.id && c.type === 'net' && (c.sw || 'A') === (key === 'torB' ? 'B' : 'A') && key !== 'mgmt')); st.money += v; say(st, `Sold the ${key === 'mgmt' ? 'management' : 'ToR'} switch for $${v.toLocaleString()}`, 'good'); return v; }
+      if (i >= 0) { const d = r.bays[i], v = sellValue(st, d); dropWires(st, r, w => endDev(w.a) === d.id || endDev(w.b) === d.id); modsBack(st, r, 'j:' + d.id + ':'); unpatchMgmt(st, d.id); st.jobs = (st.jobs || []).filter(j => j.dev !== d.id); r.bays[i] = null; st.money += v; st.ledger.sold = (st.ledger.sold || 0) + v; say(st, `Sold ${cat(d.model).name} for $${v.toLocaleString()}`, 'good'); return v; }
+      const T = rackSw(r).find(s => s.id === devId);
+      if (T) { const k = swKeyOf(r, T.id), mg = T === r.mgmt; if (mg ? T.ports.some(p => p) : r.wires.some(w => isEnd(w, 's:' + k + ':'))) return 0;
+        const v = sellValue(st, T); if (!mg) { dropWires(st, r, w => isEnd(w, 'u:' + k + ':')); modsBack(st, r, 's:' + k + ':'); modsBack(st, r, 'u:' + k + ':'); }
+        if (T === r.tor) r.tor = null; else if (T === r.torB) r.torB = null; else if (mg) r.mgmt = null; else r.xsw = r.xsw.filter(s => s !== T);
+        rewire(st, r); st.money += v; st.ledger.sold = (st.ledger.sold || 0) + v; say(st, `Sold the ${mg ? 'management' : 'ToR'} switch for $${v.toLocaleString()}`, 'good'); return v; }
     }
-    for (const r of st.racks) { const gx = (r.gear || []).find(x => x.id === devId && cat(x.model).kind === 'rackups'); if (gx) { const v = sellValue(st, gx); r.gear = r.gear.filter(x => x !== gx); st.money += v; say(st, `Sold ${cat(gx.model).name} for $${v.toLocaleString()}`, 'good'); return v; } }
+    for (const r of st.racks) { const gx = (r.gear || []).find(x => x.id === devId && ['rackups', 'panel'].includes(cat(x.model).kind)); if (gx) { if ((r.wires || []).some(w => isEnd(w, 'n:' + gx.id + ':'))) return 0; const v = sellValue(st, gx); r.gear = r.gear.filter(x => x !== gx); st.money += v; say(st, `Sold ${cat(gx.model).name} for $${v.toLocaleString()}`, 'good'); return v; } }
     const xi = st.infra.findIndex(x => x.id === devId);
     if (xi >= 0) { const x = st.infra[xi]; if (st.racks.some(r => r.feeds.includes(x.id) || r.cool === x.id) || Object.values(st.bus || {}).some(b => b.ups === x.id)) return 0; const v = sellValue(st, x); st.infra.splice(xi, 1); st.money += v; say(st, `Sold ${cat(x.model).name} for $${v.toLocaleString()}`, 'good'); return v; }
     return 0;
@@ -1127,8 +1266,9 @@ const root = {};
   // refurbished gear skips the license (it's used, not new), but needs the company level
   function buyRefurb(st, qid, rackId, bay) {
     const q = (st.refurb || []).find(x => x.id === qid); const r = rack(st, rackId); if (!q || !r) return null; const c = cat(q.model); if (st.level < c.lvl) return null;
-    if (c.kind === 'switch') { const key = !r.tor ? 'tor' : !r.torB ? 'torB' : null; if (!key || !spend(st, q.price)) return null; r[key] = mkDevice(st, q.model); r[key].age = Math.round(c.life * q.wear); r[key].refurb = true; }
-    else { if (bay == null) bay = freeU(r, uOf(q.model)); if (bay < 0 || !fitsAt(r, bay, uOf(q.model)) || !spend(st, q.price)) return null; const d = mkDevice(st, q.model, false); d.age = Math.round(c.life * q.wear); d.refurb = true; r.bays[bay] = d; }
+    if (c.kind === 'switch') { const at = freeUTop(r, uOf(q.model)); if (at < 0 || !spend(st, q.price)) return null; const s = mkDevice(st, q.model); s.u = at + 1; s.age = Math.round(c.life * q.wear); s.refurb = true;
+      if (!r.tor) r.tor = s; else if (!r.torB) r.torB = s; else { s.side = 'B'; (r.xsw = r.xsw || []).push(s); } rewire(st, r); }
+    else { if (bay == null) bay = freeU(r, uOf(q.model)); if (bay < 0 || !fitsAt(r, bay, uOf(q.model)) || !spend(st, q.price)) return null; const d = mkDevice(st, q.model, false); d.age = Math.round(c.life * q.wear); d.refurb = true; r.bays[bay] = d; autoMgmt(st, r); }
     st.refurb = st.refurb.filter(x => x !== q); say(st, `Refurbished ${c.name} installed in ${r.label} (${Math.round(q.wear * 100)}% worn)`, 'good'); return true;
   }
 
@@ -1326,8 +1466,20 @@ const root = {};
 
   // ---- old saves: bring a pre-v4 career up to date without taking anything away ----
   // v3: racks fill by rack unit. Old racks had 8 fixed bays; their servers keep everything and slide down to close the gaps.
-  function migrateUnits(st) { st.racks.forEach(r => { r.gear = r.gear || []; if (r.bays.length === RACK_U) return; const devs = r.bays.filter(Boolean); r.bays = Array(RACK_U).fill(null); let p = 0;
-      devs.forEach(d => { const n = uOf(d.model); if (p + n <= RACK_U) { r.bays[p] = d; p += n; } }); }); st.v = 3; return st; }
+  function migrateUnits(st) { st.racks.forEach(r => { r.gear = r.gear || []; if (r.bays.length >= 38) return; const devs = r.bays.filter(Boolean); r.bays = Array(38).fill(null); let p = 0;
+      devs.forEach(d => { const n = uOf(d.model); if (p + n <= 38) { r.bays[p] = d; p += n; } }); }); st.v = 3; return migrateWires(st); }
+  // v4: every rack unit is open, and network cables become wires. Cables, ports and modules that were in use stay in use.
+  function migrateWires(st) {
+    st.racks.forEach(r => {
+      while (r.bays.length < RACK_U) r.bays.push(null); r.gear = r.gear || []; r.xsw = r.xsw || []; r.wires = []; r.mods = {};
+      if (r.tor && !r.tor.u) r.tor.u = 42; if (r.torB && !r.torB.u) r.torB.u = 40; if (r.mgmt && !r.mgmt.u) r.mgmt.u = 39;
+      const keep = (a, b, c) => { if (wireAt(r, a) || wireAt(r, b)) return; r.wires.push({ i: id(st, 'w'), c, a, b }); [a, b].forEach(k => { const m = needMod(k, c); if (m) { const [home, slot] = modHome(st, r, k); home[slot] = m; } }); };
+      r.bays.forEach(d => (d && d.links || []).forEach((L, j) => { if (L && sw(r, L.sw)) keep(`j:${d.id}:${j}`, `s:${L.sw}:${L.port}`, L.ctype); }));
+      [['A', r.tor], ['B', r.torB]].forEach(([k, s]) => s && s.up.forEach((u, n) => { if (u) keep(`u:${k}:${n}`, `c:${u.core}:${u.port}`, u.ctype); }));
+      rewire(st, r); autoMgmt(st, r);
+    });
+    st.v = 4; return st;
+  }
   // ---- customer growth: a customer who has been fully served for a while asks for more; a small job can become a full contract ----
   const GROW_AFTER = 240, GROW_LIFE = 300, GROW_MAX = 4, GROW_GRACE = 120;
   const roundNeed = (type, v) => type === 'S' ? Math.max(5, Math.round(v / 5) * 5) : Math.max(500, Math.round(v / 500) * 500);
@@ -1357,7 +1509,7 @@ const root = {};
   function moveToRack(st, devId, rackId) {
     const from = rackOf(st, devId), to = rack(st, rackId), d = device(st, devId); if (!from || !to || !d || from === to || !d.links) return false;
     const n = uOf(d.model), at = freeU(to, n); if (at < 0) return false;
-    unpatchServer(st, devId); unpatchMgmt(st, devId); from.bays[from.bays.indexOf(d)] = null; to.bays[at] = d; const wired = patchAll(st, to.id);
+    dropWires(st, from, w => endDev(w.a) === devId || endDev(w.b) === devId); modsBack(st, from, 'j:' + devId + ':'); unpatchMgmt(st, devId); from.bays[from.bays.indexOf(d)] = null; to.bays[at] = d; delete d.legacyNet; autoMgmt(st, to); const wired = patchAll(st, to.id);
     say(st, `Moved ${cat(d.model).name} from ${from.label} to ${to.label} U${at + 1}${wired ? ', cabled' : '. Cable it to a switch there.'}`, 'good'); return true;
   }
 
@@ -1367,19 +1519,23 @@ const root = {};
     const r = rack(st, rackId); if (!r) return null; st.templates = st.templates || [];
     const items = []; r.bays.forEach((d, i) => { if (d && d.links) items.push({ m: d.model, u: i, parts: Object.assign({}, d.parts), psu: d.psu }); }); if (!items.length) return null;
     if (st.templates.length >= TPL_MAX) st.templates.shift();
-    const t = { id: sid(st, 'P'), name: String(name || 'Rack ' + r.label).slice(0, 24), items, tor: r.tor ? r.tor.model : null, torB: r.torB ? r.torB.model : null, mgmt: r.mgmt ? r.mgmt.model : null };
+    const t = { id: sid(st, 'P'), name: String(name || 'Rack ' + r.label).slice(0, 24), items, tor: r.tor ? r.tor.model : null, torB: r.torB ? r.torB.model : null, mgmt: r.mgmt ? r.mgmt.model : null,
+      us: { A: r.tor && r.tor.u, B: r.torB && r.torB.u, M: r.mgmt && r.mgmt.u }, x: (r.xsw || []).map(s => ({ m: s.model, side: s.side, u: s.u })), p: panels(r).map(x => ({ m: x.model, u: x.u })) };
     st.templates.push(t); say(st, `Saved rack template "${t.name}" (${items.length} servers)`, 'good'); return t;
   }
   function dropTemplate(st, tid) { const n = (st.templates || []).length; st.templates = (st.templates || []).filter(t => t.id !== tid); return st.templates.length < n; }
   function templateCost(st, tid, rackId) {
     const t = (st.templates || []).find(x => x.id === tid), r = rack(st, rackId); if (!t) return 0; let c = 0;
     if (!r || !r.tor) c += t.tor ? cat(t.tor).price : 0; if (!r || !r.torB) c += t.torB ? cat(t.torB).price : 0; if (!r || !r.mgmt) c += t.mgmt ? cat(t.mgmt).price : 0;
+    (t.x || []).concat(t.p || []).forEach(q => { c += cat(q.m).price; });
     t.items.forEach(it => { c += cat(it.m).price; const base = { nic: cat(it.m).nic || 0 }; Object.keys(it.parts).forEach(sl => { const tier = it.parts[sl]; if (PARTS[sl] && tier > (base[sl] || 0) && PARTS[sl][tier]) c += PARTS[sl][tier].p; }); });
     return c;
   }
   function applyTemplate(st, tid, rackId) {
     const t = (st.templates || []).find(x => x.id === tid), r = rack(st, rackId); if (!t || !r) return null; let added = 0, skipped = 0; const m0 = st.money;
-    if (t.tor && !r.tor) installSwitch(st, r.id, t.tor, 'A'); if (t.torB && !r.torB) installSwitch(st, r.id, t.torB, 'B'); if (t.mgmt && !r.mgmt) installSwitch(st, r.id, t.mgmt);
+    const us = t.us || {}, spot = (m, u) => u && fitsAt(r, u - 1, uOf(m)) ? u : undefined;
+    if (t.tor && !r.tor) installSwitch(st, r.id, t.tor, 'A', spot(t.tor, us.A)); if (t.torB && !r.torB) installSwitch(st, r.id, t.torB, 'B', spot(t.torB, us.B)); if (t.mgmt && !r.mgmt) installSwitch(st, r.id, t.mgmt, 'M', spot(t.mgmt, us.M));
+    (t.x || []).forEach(q => installSwitch(st, r.id, q.m, 'X' + q.side, spot(q.m, q.u))); (t.p || []).forEach(q => buyPanel(st, r.id, spot(q.m, q.u), q.m));
     st.jobs = st.jobs || [];
     t.items.forEach(it => { const n = uOf(it.m), at = fitsAt(r, it.u, n) ? it.u : freeU(r, n); const d = at >= 0 ? installServer(st, r.id, it.m, at) : null; if (!d) { skipped++; return; } added++;
       partSlots(d).forEach(sl => { const tier = it.parts[sl] || 0; if (tier > (d.parts[sl] || 0)) st.jobs.push({ id: id(st, 'J'), dev: d.id, slot: sl, tier }); }); });
@@ -1561,7 +1717,7 @@ const root = {};
 
 
   function migrate(st) {
-    if (st.v === 3) return st; if (st.v === 2) return migrateUnits(st);
+    if (st.v === 4) return st; if (st.v === 3) return migrateWires(st); if (st.v === 2) return migrateUnits(st);
     st.failover = st.failover || 'standby'; st.spares = st.spares || {}; st.orders = st.orders || []; st.jobs = st.jobs || []; st.bus = st.bus || {}; st.labels = st.labels || {}; if (st.shelves == null) st.shelves = 1;
     const top = BREAKERS.length - 1;
     SITES.forEach(si => { const S = st.sites[si.id]; if (!S || S.pw) return; const side = () => Object.assign(pwSide(S.open ? TX.length - 1 : -1), S.open ? { bk: { util: top, gen: top }, run: { tx: true, gen: true }, ats: true } : {});
@@ -1606,7 +1762,7 @@ const root = {};
     sellValue, sellDevice, tickMarket, buyRefurb, ACHIEVEMENTS, tickAchievements, ownPower, solarStats, careerStats, resumeIdle, newCareer, siteLabel, dedicate,
     // v4
     migrate, RACK_UNITS, RACK_U, uOf, uMap, fitsAt, freeU, usedU, rackFreeU, moveDevice, compactRack, buyRackUps, mountFirewall, rackUps, fwPowered, HOT_SWAP, SHELF_PARTS, SHELF_PRICE, SHELF_MAX, PART_DELIVERY, TX, BREAKERS, TAPS, ATS_PRICE, ATS_LVL, SERVICE_PRICE, FUEL_PRICE, RUN_LEN, TANK_KW, MGMT_PATCH, SETUP_SECS, REBOOT_SECS, FAILOVER_SECS,
-    jackCount, sw, swUp, nicGbps, bestCable, linkGbps, patchJack, unpatchJack, patchMgmt, unpatchMgmt, mgmtUplink, netOf, bwNeed, netFactor, setFailover, managed, serverOp, setupAll, allSw, feedLive, liveFeeds, swWatts,
+    jackCount, sw, swUp, swSide, swKeyOf, rackSw, sideSw, panels, wireAt, rewire, needMod, modAt, fitModule, pullModule, canPlug, freePort, plugWire, unplugEnd, replugWire, removeWire, wireTrace, buyPanel, setSwitchSide, cfgUnits, WIRE_PRICE, nicGbps, bestCable, linkGbps, patchJack, unpatchJack, patchMgmt, unpatchMgmt, mgmtUplink, netOf, bwNeed, netFactor, setFailover, managed, serverOp, setupAll, allSw, feedLive, liveFeeds, swWatts,
     spareKey, spareCount, shelfRoom, onOrder, buyShelf, orderPart, stockOrder, fitPart, spareValue, sellSpare, copySetup, orderFit, runJobs, doJob, cancelJobs,
     buyTransformer, setBreaker, runInfo, runPrice, buyRun, buyAts, throwLever, resetSide, busLen, busPrice, buyBusway, tapFor, tapRack, untapRack, resetTap, setLabel,
     pipeLen, pipePrice, buyPipe, serviceGear, fuelPrice, orderFuel,

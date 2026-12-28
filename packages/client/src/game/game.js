@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { HS as HSraw } from '@hyperscale/rules';
 import './brand.js';
+import { logo } from './brands.js';
 import { installV4, swAt, swList } from './v4.js';
 import { installHands, CABLE_TYPES } from './hands.js';
 import { installOffice } from './office.js';
@@ -29,6 +30,14 @@ const HSx = new Proxy(HSraw, { get(t, k) {
     const r = v.call(t, s, ...args); NET.act(k, args, ap); if (snd && r && r !== 'pending') SFX.play(snd); return r;
   };
 } });
+// ---------- customer brands: one colour and one logo each ----------
+const brandOf = cu => { const key = HSx.BRAND_COLORS[cu.brand] ? cu.brand : HSx.nextBrand(st, cu.name); return { key, hex: HSx.BRAND_COLORS[key][1], name: cu.name }; };   // an offer shows the colour it would get
+const logoTexs = {};
+const custById = id => st.customers.find(c => c.id === id);
+const cuLogo = (cu, size = 34) => `<span style="flex:none;display:inline-block;line-height:0;vertical-align:middle">${logo(cu.name, brandOf(cu).key, size)}</span>`;
+/** The logo as a picture for canvases and the 3D view. It loads a moment later, then calls cb. */
+function logoImg(name, key, cb) { const k = name + '|' + key; let e = logoTexs[k]; if (!e) { e = logoTexs[k] = { im: new Image(), on: [], ready: false }; e.im.onload = () => { e.ready = true; e.on.splice(0).forEach(f => f()); }; e.im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(logo(name, key, 128)); }
+  if (cb && !e.ready && !e.on.includes(cb)) e.on.push(cb); return e; }
 const money = n => (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString();
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const touch = matchMedia('(pointer: coarse)').matches;
@@ -257,7 +266,7 @@ let st = null;
 let pulledDev = null;   // the server slid out on its rails for upgrades
 const CAB = installCables({ HSx, scene, ROOM, ROWZ, PITCH, get st() { return st; }, curSite: () => curSite });
 const OFFICE = installOffice({ HSx, scene, hitList, ROOM, get st() { return st; } });
-const V4 = installV4({ HSx, scene, world, hitList, ROOM, VANPOS, M, get st() { return st; }, curSite: () => curSite, held: rid => { try { return cableMode && cableMode.type === 'wire' && cableMode.rack === rid ? cableMode.wid : null; } catch (e) { return null; } }, heldFrom: () => cableMode && cableMode.from, pulled: () => pulledDev, eye: () => { try { return P.pos; } catch (e) { return { x: 0, z: 0 }; } }, shadowDirty: () => { try { fx.shadowDirty = true; } catch (e) { /* not ready yet */ } }, gq: () => { try { return gq(); } catch (e) { return 1; } },
+const V4 = installV4({ brandOf: cu => brandOf(cu), logoImg, custById: id => custById(id), HSx, scene, world, hitList, ROOM, VANPOS, M, get st() { return st; }, curSite: () => curSite, held: rid => { try { return cableMode && cableMode.type === 'wire' && cableMode.rack === rid ? cableMode.wid : null; } catch (e) { return null; } }, heldFrom: () => cableMode && cableMode.from, pulled: () => pulledDev, eye: () => { try { return P.pos; } catch (e) { return { x: 0, z: 0 }; } }, shadowDirty: () => { try { fx.shadowDirty = true; } catch (e) { /* not ready yet */ } }, gq: () => { try { return gq(); } catch (e) { return 1; } },
   drop, box, plane, label, led, faceMat, slotX, zZ, zoneOf, rowSpan, eastPos, westPos, fxRack: (r, g) => fxRack(r, g), shadowTag: g => shadowTag(g) });
 V4.buildWestWall(wallMat);
 
@@ -421,10 +430,12 @@ function drawWall() {
   here.slice(0, 8).forEach((cu, i) => {
     const x = 30 + (i % cols) * cw, y = 80 + Math.floor(i / cols) * (ch + 10);
     const open = cu.reqs.filter(r => r.open).length; const allOk = cu.apps.every(a => a.ok); const pct = slaPct(cu), risk = pct < cu.sla.target;
-    g.fillStyle = '#0c141f'; roundRect(g, x, y, cw - 14, ch, 12); g.fill(); g.lineWidth = 3; g.strokeStyle = allOk ? (open || risk ? '#ffb020' : '#2fe08a') : '#ff5767'; g.stroke();
-    g.fillStyle = '#eaf4ff'; g.font = '700 25px "Chakra Petch", Inter'; g.fillText(cu.name, x + 14, y + 10);
-    g.fillStyle = open ? '#ffb020' : '#7dffbe'; g.font = '700 18px Inter'; g.fillText(open ? `${open} REQUEST${open > 1 ? 'S' : ''} · -${open * 25}%` : money(cu.rate * 60 || 0) + '/min', x + 14, y + 42);
-    g.fillStyle = risk ? '#ff8a96' : '#9fb3cc'; g.fillText(`SLA ${cu.sla.target}% · ${pct.toFixed(2)}%`, x + 200, y + 42);
+    const br = brandOf(cu), lt = logoImg(cu.name, br.key, drawWall), status = allOk ? (open || risk ? '#ffb020' : '#2fe08a') : '#ff5767';
+    g.fillStyle = br.hex; roundRect(g, x, y, cw - 14, ch, 14); g.fill(); g.fillStyle = '#0c141f'; roundRect(g, x + 5, y + 70, cw - 24, ch - 75, 10); g.fill();
+    if (lt.ready) g.drawImage(lt.im, x + 6, y + 4, 62, 62); g.fillStyle = status; g.beginPath(); g.arc(x + cw - 34, y + 22, 9, 0, 7); g.fill(); g.lineWidth = 4; g.strokeStyle = '#0a101a'; g.stroke();
+    g.fillStyle = '#0a101a'; g.font = '700 26px "Chakra Petch", Inter'; g.fillText(cu.name, x + 78, y + 10, cw - 130);
+    g.font = '700 17px Inter'; g.fillText(open ? `${open} request${open > 1 ? 's' : ''} · -${open * 25}%` : money(cu.rate * 60 || 0) + '/min', x + 78, y + 41);
+    g.fillText(`${risk ? 'AT RISK ' : 'SLA '}${pct.toFixed(2)}%`, x + 206, y + 41, cw - 230);
     cu.apps.forEach((a, k) => {
       const ay = y + 76 + k * 40, A = HSx.APPS[a.type];
       g.fillStyle = A.color; shapePath(g, A.shape, x + 28, ay + 12, 10); g.fill();
@@ -553,7 +564,7 @@ function lookText(h) {
   }
   const S = st.sites[curSite], ours = HANDS.text(h); if (ours != null) return ours;
   if (h.kind === 'server' || h.kind === 'srvback') { const d = HSx.device(st, h.id), r = HSx.rack(st, h.rack); if (!d || !r) return ''; const c = HSx.cat(d.model), sp = HSx.spec(d);
-    return `<b>${esc(c.name)}</b> · ${sp.tb ? sp.tb + ' TB' : sp.iops.toLocaleString() + ' IOPS'} · ${Math.round(HSx.devWatts(d))} W · load ${Math.round((d.util || 0) * 100)}% · ${d.psu === 2 ? 'dual PSU' : amb('single PSU')} · ${jackState(r, d)}${d.setup === false ? ' · ' + amb('needs setup') : ''}${d.hung ? ' · ' + red('not responding') : ''}<br>${K('E')} Open rack${h.kind === 'server' ? ` · ${K('R')} Slide out for upgrades` : ' · the network jacks are here on the back'}`; }
+    const own = d.assign && d.assign !== 'agent' ? custById(d.assign.cust) : null; return `${own ? `<span style="display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:5px">${cuLogo(own, 30)}<b style="color:${brandOf(own).hex};font-size:15px">${esc(own.name)}</b></span>` : ''}<b>${esc(c.name)}</b> · ${sp.tb ? sp.tb + ' TB' : sp.iops.toLocaleString() + ' IOPS'} · ${Math.round(HSx.devWatts(d))} W · load ${Math.round((d.util || 0) * 100)}% · ${d.psu === 2 ? 'dual PSU' : amb('single PSU')} · ${jackState(r, d)}${d.setup === false ? ' · ' + amb('needs setup') : ''}${d.hung ? ' · ' + red('not responding') : ''}<br>${K('E')} Open rack${h.kind === 'server' ? ` · ${K('R')} Slide out for upgrades` : ' · the network jacks are here on the back'}`; }
   if (h.kind === 'mjack') { const d = HSx.device(st, h.id), r = HSx.rack(st, h.rack); if (!d || !r) return ''; return d.mg != null ? `<b>Management jack</b> · purple cable to port ${d.mg + 1} · ${HSx.managed(st, r, d) ? grn('remote tools live') : amb('no path to the management core yet')}` : `<b>Management jack</b> · empty: no remote tools, technicians skip this server<br>${r.mgmt ? amb('The management switch is full') : amb('Mount a management switch and this cable plugs itself in')}`; }
   if (h.kind === 'panel') return `<b>Patch panel</b> · each port on top is joined to the one under it · ${K('E')} Open rack`;
   if (h.kind === 'sw') { const r = HSx.rack(st, h.rack), T = r && swAt(r, h.sw); if (!T) return ''; const did = h.sw === 'M' && lookSw && T.ports[lookSw.i], d = did && HSx.device(st, did);
@@ -732,12 +743,12 @@ function rackHTML(rid) {
   // on the rack picture a server shows its size and who it serves, so you can read the whole rack without opening anything
   const devLabel = d => { const sp = HSx.spec(d), cu = d.assign && d.assign !== 'agent' ? st.customers.find(x => x.id === d.assign.cust) : null;
     return `${HSx.cat(d.model).name} · ${sp.tb ? sp.tb + ' TB' : sp.iops.toLocaleString() + ' IOPS'} · ${d.setup === false ? 'new' : cu ? cu.name : d.assign === 'agent' ? 'Agent Ops' : 'idle'}`; };
-  const UH = 15, ebtn = (key, n, label, col, state, dashed) => `<button data-rsel="${key}" aria-pressed="${sel === key}" title="${esc(label)}" style="height:${n * UH - 2}px;min-height:0;margin:0 0 2px;padding:0 6px;border-radius:3px;font:600 10px/1 Inter;text-align:left;white-space:nowrap;overflow:hidden;display:flex;align-items:center;gap:5px;color:${dashed ? '#8fa3bd' : '#eaf4ff'};background:${dashed ? 'transparent' : col + '33'};border:1px ${dashed ? 'dashed #33455e' : 'solid ' + col};${sel === key ? 'outline:2px solid var(--cy);outline-offset:1px;' : ''}">${state ? `<span style="flex:0 0 7px;height:7px;border-radius:50%;background:${state === 2 ? '#ff5767' : '#ffb020'}"></span>` : ''}${esc(label)}</button>`;
+  const UH = 15, ebtn = (key, n, label, col, state, dashed, pre = '') => `<button data-rsel="${key}" aria-pressed="${sel === key}" title="${esc(label)}" style="height:${n * UH - 2}px;min-height:0;margin:0 0 2px;padding:0 6px;border-radius:3px;font:600 10px/1 Inter;text-align:left;white-space:nowrap;overflow:hidden;display:flex;align-items:center;gap:5px;color:${dashed ? '#8fa3bd' : '#eaf4ff'};background:${dashed ? 'transparent' : col + '33'};border:1px ${dashed ? 'dashed #33455e' : 'solid ' + col};${sel === key ? 'outline:2px solid var(--cy);outline-offset:1px;' : ''}">${state ? `<span style="flex:0 0 7px;height:7px;border-radius:50%;background:${state === 2 ? '#ff5767' : '#ffb020'}"></span>` : ''}${pre}${esc(label)}</button>`;
   let elev = '';
   for (let u = HSx.RACK_U; u >= 1;) { const id = umap[u - 1]; let n = 1; while (u - n >= 1 && umap[u - n - 1] === id) n++;
     if (!id) elev += ebtn('add', n, n + 'U free' + (n > 1 ? ' · tap to add here' : ''), '', 0, true);
     else if (swById[id]) { const [k, s2, t] = swById[id]; elev += ebtn('sw' + k, n, `${t} · ${s2.ports.filter(Boolean).length}/${s2.ports.length} ports`, k === 'M' ? '#b88cff' : '#8fb4ff', s2.broken ? 2 : 0); }
-    else { const d = r.bays.find(x => x && x.id === id), g = (r.gear || []).find(x => x.id === id), fw = g && st.fws.find(q => q.id === id); elev += ebtn((d ? 'dev:' : 'gear:') + id, n, d ? devLabel(d) : nameOf[id][0], nameOf[id][1], d ? devBad(d) : (fw ? fw.broken : g.broken) ? 2 : 0); }
+    else { const d = r.bays.find(x => x && x.id === id), g = (r.gear || []).find(x => x.id === id), fw = g && st.fws.find(q => q.id === id); const own = d && d.assign && d.assign !== 'agent' ? custById(d.assign.cust) : null, idle = d && !d.assign, big = Math.min(34, n * UH - 5); elev += ebtn((d ? 'dev:' : 'gear:') + id, n, d ? devLabel(d) : nameOf[id][0], own ? brandOf(own).hex : idle ? '#5b6f88' : nameOf[id][1], d ? devBad(d) : (fw ? fw.broken : g.broken) ? 2 : 0, false, own ? cuLogo(own, big) + `<span style="flex:none;transform:scale(.7);margin:0 -4px;line-height:0">${shapeSVG(HSx.cat(d.model).app)}</span>` : d ? `<span style="flex:none;transform:scale(.7);margin:0 -4px;line-height:0">${shapeSVG(HSx.cat(d.model).app)}</span>` : ''); }
     u -= n; }
   const fwHere = st.fws.filter(f => f.site === r.site), fwLoose = fwHere.filter(f => !f.rack);
   const panelCard = (x, c) => { const N = c.pairs, end = n => { const k = `n:${x.id}:${n}`, w = HSx.wireAt(r, k), far = w && (w.a === k ? w.b : w.a); return w ? `${cabName(w.c)} ${far ? esc(HANDS.portName(r, far)) : amb('loose end')}` : '<span style="color:var(--mut)">empty</span>'; }, busy = r.wires.some(w => [w.a, w.b].some(e => e && e.startsWith('n:' + x.id + ':')));
@@ -874,25 +885,25 @@ function growCard(cu) { const g = cu.grow, a = cu.apps[g.app], left = Math.max(0
 const newServers = r => r.bays.filter(d => d && d.setup === false && !(d.buildLeft > 0)).length;
 // Home: the short list of what needs the crew most, each with one button
 function homeItems() {
-  const out = [], add = (rank, tone, tagTxt, title, sub, btn) => out.push({ rank, tone, tagTxt, title, sub, btn });
+  const out = [], add = (rank, tone, tagTxt, title, sub, btn, cu) => out.push({ rank, tone, tagTxt, title, sub, btn, cu });
   (st.tickets || []).filter(t => !t.closed).sort((a, b) => a.due - b.due).slice(0, 4).forEach(t => { const left = t.due - st.t;
     add(0, 'no', left < 0 ? 'Late' : 'Now', esc(t.label), `${esc(siteName(t.site))} · ${left < 0 ? 'overdue ' + Math.ceil(-left / 60) + ' min' : 'respond within ' + Math.ceil(left / 60) + ' min'}${t.claimedBy ? ' · ' + esc(t.claimedBy) + ' is on it' : ''}`,
       t.site !== curSite ? `<button class="pri" data-drive="${t.site}">Drive there</button>` : t.claimedBy === me.name ? '<button data-tab="pager">Open pager</button>' : `<button class="pri" data-claim="${t.id}:1">I'm on it</button>`); });
-  st.customers.filter(cu => cu.poach).forEach(cu => add(0, 'no', 'Rival', `${esc(HSx.RIVAL)} is courting ${esc(cu.name)}`, `Fix their service or match the price within ${fmtSecs(Math.max(0, cu.poach.expires - st.t))}, or they leave.`, `<button class="pri" data-match="${cu.id}">Match the price</button>`));
+  st.customers.filter(cu => cu.poach).forEach(cu => add(0, 'no', 'Rival', `${esc(HSx.RIVAL)} is courting ${esc(cu.name)}`, `Fix their service or match the price within ${fmtSecs(Math.max(0, cu.poach.expires - st.t))}, or they leave.`, `<button class="pri" data-match="${cu.id}">Match the price</button>`, cu));
   HSx.ZONES.filter(z => st.zones[z.id] && !HSx.trayLvl(st, z.id) && st.racks.some(r => r.zone === z.id && HSx.allSw(r).some(s2 => s2.up && s2.up.some(Boolean)))).forEach(z => add(2, 'op', 'Cables', `${esc(HSx.zoneName(st, z.id))} has no cable tray`, 'Its network cables lie on the floor, so each rack is capped at 10 Gbps.', `<button class="pri" data-tray="${z.id}">Fit a tray ${money(HSx.TRAYS[1].price)}</button>`));
   if (st.drill) add(0, 'no', 'Drill', `Emergency drill at ${esc(siteName(st.drill.site))}: ${st.drill.items.filter(it => !it.done).length} left`, `${fmtSecs(st.drill.ends - st.t)} on the clock.`, '<button class="pri" data-tab="goals">Open the drill</button>');
   { const c = (st.crew || {})[me.name]; if (c && HSx.perkSlots(c) > c.perks.length) add(2, 'ok', 'Perk', 'You earned a perk pick', 'Choose a perk that helps the whole company.', '<button class="pri" data-tab="crew">Pick a perk</button>'); }
   (st.tasks || []).filter(taskMine).slice(0, 3).forEach(t => { const r = t.rack && HSx.rack(st, t.rack); add(1, 'op', 'Job', esc(t.text), `${r ? 'Rack ' + esc(r.label) + ' · ' : ''}${esc(t.by || 'A crewmate')} asked ${t.to ? 'you' : 'anyone'}.`, `<button class="pri" data-taskdone="${t.id}">Done</button>`); });
-  st.customers.filter(cu => cu.grow).forEach(cu => add(1, 'ok', 'Grow', cu.grow.kind === 'contract' ? `${esc(cu.name)} offers a full contract` : `${esc(cu.name)} wants to grow`, `${growAmt(cu, cu.grow)} more for better pay. The offer ends in ${Math.ceil(Math.max(0, cu.grow.expires - st.t) / 60)} min.`, `<button class="pri" data-grow="${cu.id}:1">Accept</button><button data-tab="customers">Details</button>`));
+  st.customers.filter(cu => cu.grow).forEach(cu => add(1, 'ok', 'Grow', cu.grow.kind === 'contract' ? `${esc(cu.name)} offers a full contract` : `${esc(cu.name)} wants to grow`, `${growAmt(cu, cu.grow)} more for better pay. The offer ends in ${Math.ceil(Math.max(0, cu.grow.expires - st.t) / 60)} min.`, `<button class="pri" data-grow="${cu.id}:1">Accept</button><button data-tab="customers">Details</button>`, cu));
   if (!st.racks.length) add(1, 'op', 'Start', 'Place your first rack', 'Close the tablet, look at a glowing floor slot and press E.', '');
   st.kits.filter(k => st.t >= k.readyAt).forEach(k => add(1, 'op', 'Soon', 'A rack kit is waiting at the dock', `${esc(siteName(k.site))} · look at a free floor slot and press E to unpack it.`, ''));
   st.racks.forEach(r => { const n = newServers(r); if (n) add(1, 'op', 'Soon', `Rack ${esc(r.label)} has ${n} new server${n > 1 ? 's' : ''} to set up`, 'They earn nothing until they are set up.', `<button class="pri" data-setuprack="${r.id}">Set up all</button>`); });
-  st.customers.forEach(cu => cu.reqs.forEach(rq => { if (rq.open) add(1, 'op', 'Soon', `${esc(cu.name)} has an open request`, `${esc(reqName(rq, cu))} · pay is cut 25% until it is done.`, '<button data-tab="customers">Customers</button>'); }));
+  st.customers.forEach(cu => cu.reqs.forEach(rq => { if (rq.open) add(1, 'op', 'Soon', `${esc(cu.name)} has an open request`, `${esc(reqName(rq, cu))} · pay is cut 25% until it is done.`, '<button data-tab="customers">Customers</button>', cu); }));
   const starving = st.customers.filter(cu => st.t >= cu.sla.start && cu.apps.some(a => !a.ok));
-  starving.slice(0, 2).forEach(cu => add(1, 'op', 'Soon', `${esc(cu.name)} is not getting full service`, 'Point more servers at it, or check power, cooling and network.', '<button data-tab="customers">Customers</button>'));
+  starving.slice(0, 2).forEach(cu => add(1, 'op', 'Soon', `${esc(cu.name)} is not getting full service`, 'Point more servers at it, or check power, cooling and network.', '<button data-tab="customers">Customers</button>', cu));
   let idle = 0; st.racks.forEach(r => r.bays.forEach(d => { if (d && !d.assign && d.setup !== false && !d.broken) idle++; }));
   if (idle && st.customers.length) add(2, 'ok', 'Idea', `${idle} server${idle > 1 ? 's have' : ' has'} no customer`, 'Idle servers only earn spot rental.', '<button class="pri" data-autoall>Auto-route them</button>');
-  (st.smalls || []).slice(0, 2).forEach(f => add(2, 'ok', 'New', `Small job: ${esc(f.name)}`, `${f.apps.map(([t, n]) => n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(', ')} · fixed price, no bid.`, `<button class="pri" data-small="${f.id}">Sign</button>`));
+  (st.smalls || []).slice(0, 2).forEach(f => add(2, 'ok', 'New', `Small job: ${esc(f.name)}`, `${f.apps.map(([t, n]) => n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(', ')} · fixed price, no bid.`, `<button class="pri" data-small="${f.id}">Sign</button>`, f));
   const bids = (st.rfps || []).filter(f => f.rep <= st.rep);
   if (bids.length) add(2, 'ok', 'New', `${bids.length} contract${bids.length > 1 ? 's' : ''} open for bids`, `The first closes in ${Math.ceil(Math.max(0, Math.min(...bids.map(f => f.expires)) - st.t) / 60)} min.`, '<button data-tab="rfp">Bid board</button>');
   const arrived = (st.orders || []).filter(o => st.t >= o.readyAt).length;
@@ -907,7 +918,7 @@ function homeTab() {
   const stat = (a, b, c, col) => `<div class="card" style="flex:1 1 150px"><p style="margin:0;font-size:12px">${a}</p><div class="ch" style="font-size:22px;font-weight:700;color:${col || 'var(--txt)'}">${b}</div><p style="margin:0;font-size:12px">${c}</p></div>`;
   return `<div class="row" style="margin-bottom:12px;align-items:stretch">${stat('Income', money(inc) + '/min', st.customers.length + ' customer' + (st.customers.length === 1 ? '' : 's'), '#2fe08a')}${stat('Contracts on track', up.length ? okN + ' of ' + up.length : 'none yet', 'uptime targets')}${stat('Power at ' + esc(siteName(curSite)), (S.load || 0).toFixed(1) + ' kW', S.grid.up ? 'PUE ' + (S.pue || 0).toFixed(2) : 'GRID DOWN', S.grid.up ? '' : '#ff5767')}${stat('Open tickets', String(nT), nT ? 'see the top of the list' : 'all quiet', nT ? '#ff5767' : '')}</div>
     <div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Do next</h3><span style="color:var(--mut);font-size:12px">most urgent first</span></div>
-    ${items.map(it => `<div class="donext"><div><span class="tag ${it.tone}">${it.tagTxt}</span> <b>${it.title}</b><br><span style="color:var(--mut);font-size:13px">${it.sub}</span></div><div class="row">${it.btn}</div></div>`).join('') || '<p style="margin:10px 0 0">Nothing needs you right now. Good time to grow: sign a small job, bid on a contract or order another rack.</p>'}</div>
+    ${items.map(it => `<div class="donext">${it.cu ? cuLogo(it.cu, 38) : ''}<div style="flex:1"><span class="tag ${it.tone}">${it.tagTxt}</span> <b>${it.title}</b><br><span style="color:var(--mut);font-size:13px">${it.sub}</span></div><div class="row">${it.btn}</div></div>`).join('') || '<p style="margin:10px 0 0">Nothing needs you right now. Good time to grow: sign a small job, bid on a contract or order another rack.</p>'}</div>
     ${st.goals ? `<div class="card" style="margin-top:12px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Crew goals</h3><button data-tab="goals" ${sbtn}>Goals and drills</button></div>${st.goals.items.map(g => `<div class="row" style="margin:5px 0"><span class="tag ${g.done ? 'ok' : ''}">${g.done ? 'Done' : Math.round(HSx.goalNow(st, g) / g.n * 100) + '%'}</span><span style="flex:1">${esc(HSx.goalText(g))}</span></div>`).join('')}${st.weekly ? `<div class="row" style="margin:5px 0"><span class="tag ${st.weekly.done ? 'ok' : 'op'}">${st.weekly.done ? 'Won' : 'Weekly ' + Math.round(HSx.goalNow(st, st.weekly) / st.weekly.n * 100) + '%'}</span><span style="flex:1">${esc(HSx.goalText(st.weekly))}</span></div>` : ''}</div>` : ''}
     <div class="row" style="margin-top:12px"><span style="color:var(--mut);font-size:13px">Shortcuts</span><button data-tab="sites">Travel</button><button data-tab="shop">Store</button><button data-tab="remote">Remote tools</button><button data-tab="power">Power path</button></div>`;
 }
@@ -920,7 +931,7 @@ function tabletHTML(tab) {
   else if (tab === 'small') body = `<p class="sub">Tiny walk-in contracts at a fixed price. Tap Sign and they are yours. One small server is enough for most of them.</p><div class="grid">${smallCards() || '<p class="sub">None right now. A new one walks in every minute or two.</p>'}</div>`;
   else if (tab === 'customers') {
     const signed = st.customers.map(cu => { const p = slaPct(cu), left = Math.max(0, HSx.SLA_TERM - cu.sla.totT), grace = st.t < cu.sla.start;
-      return `<div class="card"><h3>${esc(cu.name)} <span class="tag">${siteName(cu.site)}</span>${kindTag(cu.kind)}</h3>${kindLine(cu)}${cu.poach ? poachCard(cu) : ''}<p>${money((cu.rate || 0) * 60)}/min${cu.reqs.some(r => r.open) ? ' · <span style="color:#ffb020">' + cu.reqs.filter(r => r.open).length * 25 + '% penalty</span>' : ''}</p>
+      return `<div class="card" style="border-color:${brandOf(cu).hex}66;overflow:hidden;padding-top:0"><div style="margin:0 -12px 10px;padding:10px 12px;background:linear-gradient(90deg,${brandOf(cu).hex}66,${brandOf(cu).hex}14);display:flex;gap:9px;align-items:center">${cuLogo(cu, 46)}<h3 style="margin:0;flex:1">${esc(cu.name)}<br><span class="tag" style="white-space:nowrap">${siteName(cu.site)}</span>${kindTag(cu.kind)}</h3><button data-brandpick="${cu.id}" aria-expanded="${brandPick === cu.id}" aria-label="Change the color of ${esc(cu.name)}" title="Change color" style="flex:none;width:36px;padding:0"><span style="display:block;margin:auto;width:20px;height:20px;border-radius:50%;border:2px solid #fff;background:${brandOf(cu).hex}"></span></button></div>${brandPick === cu.id ? brandRow(cu) : ''}${kindLine(cu)}${cu.poach ? poachCard(cu) : ''}<p>${money((cu.rate || 0) * 60)}/min${cu.reqs.some(r => r.open) ? ' · <span style="color:#ffb020">' + cu.reqs.filter(r => r.open).length * 25 + '% penalty</span>' : ''}</p>
       <p><b>SLA ${cu.sla.target}%</b> · ${grace ? 'starts in ' + (cu.sla.start - st.t) + 's (setup time)' : `this term ${p.toFixed(2)}% ${p >= cu.sla.target ? grn('on track') : red('at risk')} · ${Math.ceil(left / 60)} min left`} · renewed ${cu.sla.renewals}x${cu.sla.misses ? ' · ' + red(cu.sla.misses + ' miss') : ''}</p>
       ${cu.apps.map((a, i) => `<div style="margin:6px 0">${shapeSVG(a.type)} <b>App ${i}</b> ${HSx.APPS[a.type].name} <span style="color:var(--mut);font-size:12px">${a.delivered.toLocaleString()} / ${a.need.toLocaleString()}${a.type === 'S' ? ' TB' : ' IOPS'} · load ${Math.round((a.util || 0) * 100)}%</span>${bar(a.delivered, a.need, a.ok ? HSx.APPS[a.type].color : '#ff5767')}</div>`).join('')}
       ${cu.grow ? growCard(cu) : ''}${cu.wasSmall ? '<span class="tag ok">Grew from a small job</span> ' : ''}${cu.grown ? `<span class="tag ok">Grown ${cu.grown}x</span> ` : ''}
@@ -1090,7 +1101,7 @@ function deskHTML() {
   const m1 = siteRows + (sickRows ? `<h4>Servers you can fix from here</h4>${sickRows}${sick.length > 5 ? `<p class="sub">and ${sick.length - 5} more</p>` : ''}` : '') + (tix ? `<h4>Pager</h4>${tix}` : '') + (!sickRows && !tix ? '<p class="sub" style="margin-top:10px">Nothing is broken anywhere. Enjoy the quiet.</p>' : '');
   // 2: customers
   const cus = st.customers.map(cu => { const p = slaPct(cu), need = cu.apps.reduce((a, x) => a + x.need, 0), got = cu.apps.reduce((a, x) => a + Math.min(x.need, x.delivered || 0), 0), ok = cu.apps.every(a => a.ok), e = cu.kind ? HSx.nextEvent(st, cu) : null;
-    return `<div class="mrow" style="grid-template-columns:1.3fr 1fr auto"><div><b>${esc(cu.name)}</b>${kindTag(cu.kind)}<br><span style="color:var(--mut);font-size:12px">${esc(siteName(cu.site))} · ${money((cu.rate || 0) * 60)}/min${e ? ' · ' + (e.live ? amb((HSx.EV_NAME[e.kind] || 'busy') + ' live') : (HSx.EV_NAME[e.kind] || 'busy') + ' in ' + fmtSecs(Math.max(0, e.at - st.t))) : ''}</span></div>
+    return `<div class="mrow" style="grid-template-columns:1.3fr 1fr auto"><div style="display:grid;grid-template-columns:auto 1fr;gap:0 10px;align-items:center"><span style="grid-row:span 2">${cuLogo(cu, 40)}</span><b>${esc(cu.name)}</b><span style="color:var(--mut);font-size:12px">${esc(siteName(cu.site))} · ${money((cu.rate || 0) * 60)}/min${e ? ' · ' + (e.live ? amb((HSx.EV_NAME[e.kind] || 'busy') + ' live') : (HSx.EV_NAME[e.kind] || 'busy') + ' in ' + fmtSecs(Math.max(0, e.at - st.t))) : ''}</span></div>
       <div>${bar(got, need, ok ? '#2fe08a' : '#ff5767')}<span style="font-size:12px;color:var(--mut)">${st.t < cu.sla.start ? 'setting up' : `SLA ${p.toFixed(2)}% of ${cu.sla.target}%`}</span></div>
       <div class="row" style="gap:6px;justify-content:flex-end">${cu.poach ? `<button class="pri" data-match="${cu.id}" ${sm} title="${esc(HSx.RIVAL)} is courting them">Match rival ${fmtSecs(Math.max(0, cu.poach.expires - st.t))}</button>` : cu.grow ? `<button class="pri" data-grow="${cu.id}:1" ${sm}>Accept growth</button>` : ok ? grn('OK') : red('short')}</div></div>`; }).join('');
   const nB = (st.rfps || []).length, nS = (st.smalls || []).length;
@@ -1303,6 +1314,8 @@ function bindPanel() {
   on('[data-winback]', b => { const e = HSx.rivalOf(st).custs.find(c => c.id === b.dataset.winback), site = $('wbSite') ? $('wbSite').value : curSite; if (e) approve(HSx.winBackCost(e), 'Win back ' + e.name, act(() => { HSx.winBack(st, e.id, site) ? SFX.play('level') : toast('They are not ready to come back yet', 'warn'); })); });
   on('[data-buyout]', () => approve(HSx.buyoutPrice(st), 'Buy ' + HSx.RIVAL, act(() => { HSx.buyRival(st) ? SFX.play('level') : toast('Finish the goals first', 'warn'); })));
   on('[data-open]', b => { $('panel').classList.remove('desk'); openTablet(b.dataset.open); });
+  on('[data-brandpick]', b => { brandPick = brandPick === b.dataset.brandpick ? null : b.dataset.brandpick; refreshPanel(); });
+  on('[data-brand]', b => act(() => { const [id, c] = b.dataset.brand.split('|'); HSx.setBrand(st, id, c); drawWall(); })());
   on('[data-paint]', b => act(() => { const [id, c] = b.dataset.paint.split(':'); HSx.paintRack(st, id, c); })());
   on('[data-nick]', b => act(() => { HSx.nameRack(st, b.dataset.nick, $('rkNick').value); toast('Rack name saved', 'good'); })());
   on('[data-zname]', b => act(() => { HSx.nameZone(st, b.dataset.zname, $('znName').value); toast('Row name saved', 'good'); })());
@@ -1449,9 +1462,12 @@ function ping() {
 
 let handMode = 'idle';
 // ---------- build additions: contracts board, pager, used-gear market, crew ----------
+// the colours a customer can have; taking one that is in use swaps the two customers
+let brandPick = null;
+const brandRow = cu => `<div role="group" aria-label="Color for ${esc(cu.name)}" style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px">${Object.entries(HSx.BRAND_COLORS).map(([k, [n, c]]) => { const who = st.customers.find(x => x !== cu && x.brand === k); return `<button data-brand="${cu.id}|${k}" aria-label="${n}${who ? ', swaps with ' + esc(who.name) : ''}" title="${n}${who ? ' · swaps with ' + esc(who.name) : ''}" aria-pressed="${cu.brand === k}" style="flex:none;width:40px;padding:0;border-radius:50%;background:${c};border:3px solid ${cu.brand === k ? '#fff' : '#0b1524'};color:#0a101a;font-size:11px">${who ? '⇄' : ''}</button>`; }).join('')}</div>`;
 function smallCards() {
   const sites = HSx.SITES.filter(s => st.sites[s.id].open);
-  return (st.smalls || []).map(f => `<div class="card"><h3>${esc(f.name)}</h3><p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
+  return (st.smalls || []).map(f => `<div class="card"><h3 style="display:flex;gap:9px;align-items:center">${cuLogo(f, 40)}${esc(f.name)}</h3><p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
     <p>SLA ${f.sla}% · about ${money(f.apps.reduce((a, [t, n]) => a + (t === 'S' ? 0 : n / 1000 * 0.8), 0) * f.pay * 60)}/min · fixed price · offer ends in ${Math.ceil(Math.max(0, f.expires - st.t) / 60)} min</p>
     <div class="row">${sites.length > 1 ? `<select id="jsite${f.id}" aria-label="Site">${sites.map(s => `<option value="${s.id}" ${s.id === curSite ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}<button class="pri" data-small="${f.id}">Sign</button></div></div>`).join('');
 }
@@ -1468,7 +1484,7 @@ function rivalTab() {
   const mine = HSx.companyValue(st), stage = HSx.rivalStage(st), sites = HSx.SITES.filter(s => st.sites[s.id].open), war = HSx.rivalWar(st);
   const HOW = { bid: 'outbid you', nobid: 'no bid from you', poach: 'poached from you', sla: 'left you after missed SLAs' };
   const rows = rv.custs.slice().reverse().map(e => { const cost = HSx.winBackCost(e), need = HSx.winBackRep(st, e), wait = Math.max(0, HSx.POACH_REST - (st.t - e.at)), ok = !rv.bought && !wait && st.rep >= need && st.money >= cost;
-    return `<tr><td><b>${esc(e.name)}</b>${kindTag(e.kind)}</td><td>${e.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString()).join(' ')}</td><td>${money(e.perMin)}/min</td><td><span class="tag ${e.how === 'poach' || e.how === 'sla' ? 'no' : ''}">${HOW[e.how] || e.how}</span></td>
+    return `<tr><td>${cuLogo(e, 30)} <b>${esc(e.name)}</b>${kindTag(e.kind)}</td><td>${e.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString()).join(' ')}</td><td>${money(e.perMin)}/min</td><td><span class="tag ${e.how === 'poach' || e.how === 'sla' ? 'no' : ''}">${HOW[e.how] || e.how}</span></td>
       <td style="white-space:nowrap">${rv.bought ? grn('pays you a share') : `<button data-winback="${e.id}" ${ok ? 'class="pri"' : 'disabled'} ${sbtn}>Win back ${money(cost)}</button> <span style="font-size:12px;color:var(--mut)">${wait ? 'just signed, ask in ' + fmtSecs(wait) : st.rep < need ? 'needs reputation ' + need : ''}</span>`}</td></tr>`; }).join('');
   const goals = HSx.buyoutGoals(st);
   return `<p class="sub">${esc(rv.name)} is the other data center company in town. It bids against you, cuts prices every few days and calls any customer you leave short for too long. Look out of the south windows to see its building grow.</p>
@@ -1485,7 +1501,7 @@ function rfpTab() {
   const open = st.rfps || [], rv = st.rival || { name: HSx.RIVAL, rep: 20, wins: 0 };
   const sites = HSx.SITES.filter(s => st.sites[s.id].open);
   const cards = open.map(f => { const left = Math.max(0, f.expires - st.t), locked = st.rep < f.rep;
-    return `<div class="card${locked ? ' lockcard' : ''}"><h3>${esc(f.name)}${kindTag(f.kind)}${f.war ? ' <span class="tag no">Price war</span>' : ''}</h3>${f.war ? `<p class="sub" style="margin:0 0 4px">${esc(HSx.RIVAL)} is bidding low on this one. You may need to go under list price.</p>` : ''}${f.kind ? `<p class="sub" style="margin:0 0 4px">${esc(HSx.KINDS[f.kind].note)} Pays ${Math.round((HSx.KINDS[f.kind].pay - 1) * 100)}% over a normal contract.</p>` : ''}<p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
+    return `<div class="card${locked ? ' lockcard' : ''}"><h3 style="display:flex;flex-wrap:wrap;gap:6px 9px;align-items:center">${cuLogo(f, 40)}${esc(f.name)}${kindTag(f.kind)}${f.war ? ' <span class="tag no">Price war</span>' : ''}</h3>${f.war ? `<p class="sub" style="margin:0 0 4px">${esc(HSx.RIVAL)} is bidding low on this one. You may need to go under list price.</p>` : ''}${f.kind ? `<p class="sub" style="margin:0 0 4px">${esc(HSx.KINDS[f.kind].note)} Pays ${Math.round((HSx.KINDS[f.kind].pay - 1) * 100)}% over a normal contract.</p>` : ''}<p>${f.apps.map(([t, n]) => shapeSVG(t) + ' ' + n.toLocaleString() + (t === 'S' ? ' TB' : ' IOPS')).join(' &nbsp; ')}</p>
       <p>SLA ${f.sla}% · about ${money(f.apps.reduce((a, [t, n]) => a + (t === 'S' ? 0 : n / 1000 * 0.8), 0) * f.pay * 60)}/min at list price · ${f.reqs.length ? f.reqs.length + ' later request' + (f.reqs.length > 1 ? 's' : '') + ' · ' : ''}closes in ${Math.ceil(left / 60)} min${locked ? ' · ' + red('needs reputation ' + f.rep) : ''}</p>
       <div class="row"><label class="tag" for="bid${f.id}">Your price</label><select id="bid${f.id}">${[0.8, 0.9, 1, 1.1, 1.25, 1.4].map(b => `<option value="${b}" ${b === 1 ? 'selected' : ''}>x${b.toFixed(2)} ${b < 1 ? '(under list)' : b > 1 ? '(over list)' : '(list)'}</option>`).join('')}</select>
       ${sites.length > 1 ? `<select id="bsite${f.id}" aria-label="Site">${sites.map(s => `<option value="${s.id}" ${s.id === curSite ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}

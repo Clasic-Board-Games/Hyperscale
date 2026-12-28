@@ -47,6 +47,17 @@ export function installV4(C) {
     slots.forEach(s2 => { const p = at[s2]; if (!p) return; const z = ZFACE - p[1] * depth, sp = new THREE.Sprite(tagMat(s2)); sp.scale.set(0.11, 0.0275, 1); sp.position.set(p[0], top + 0.075, z); sp.renderOrder = 20; sp.userData.skip = true; sg.add(sp);
       addHit(sg, 0.12, 0.05, 0.1, p[0], top + 0.06, z, { kind: 'srvpart', slot: s2, id: d.id, rack: rid }); });
   }
+  // ---- customer marks: every colour bar in a rack is one mesh and every logo another, so they cost two draws a rack ----
+  const ACELL = 128, AN = 16, atlasC = document.createElement('canvas'); atlasC.width = atlasC.height = ACELL * AN;
+  const atlasT = new THREE.CanvasTexture(atlasC); atlasT.colorSpace = THREE.SRGBColorSpace; atlasT.anisotropy = 4;
+  const barMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), logoMat = new THREE.MeshBasicMaterial({ map: atlasT, transparent: true, toneMapped: false }), cells = new Map(); let nextCell = 0;
+  /** The atlas cell holding a customer's logo; drawn once its picture has loaded. */
+  function logoCell(cu) { const b = C.brandOf(cu), k = cu.name + '|' + b.key; if (cells.has(k)) return cells.get(k); const n = nextCell++ % (AN * AN); cells.forEach((v, q) => { if (v === n) cells.delete(q); }); cells.set(k, n);
+    const put = () => { if (cells.get(k) !== n) return; const x = (n % AN) * ACELL, y = Math.floor(n / AN) * ACELL, g = atlasC.getContext('2d'); g.clearRect(x, y, ACELL, ACELL); g.drawImage(e.im, x + 2, y + 2, ACELL - 4, ACELL - 4); atlasT.needsUpdate = true; }, e = C.logoImg(cu.name, b.key, put); if (e.ready) put(); return n; }
+  function addMarks({ bars, logos }, parent) { const out = [], tmp = new THREE.Color();
+    const add = (geos, mat) => { if (!geos.length) return; const geo = mergeGeometries(geos, false); geos.forEach(x => x.dispose()); const m = new THREE.Mesh(geo, mat); m.userData.skip = true; parent.add(m); out.push(m); };
+    add(bars.map(([w, h, x, y, z, c]) => { const q = new THREE.PlaneGeometry(w, h).translate(x, y, z); tmp.set(c); q.setAttribute('color', new THREE.Float32BufferAttribute([0, 1, 2, 3].flatMap(() => [tmp.r, tmp.g, tmp.b]), 3)); return q; }), barMat);
+    add(logos.map(([s, x, y, z, cu]) => { const q = new THREE.PlaneGeometry(s, s).translate(x, y, z), n = logoCell(cu), u0 = (n % AN) / AN, v1 = 1 - Math.floor(n / AN) / AN, uv = q.attributes.uv; for (let i = 0; i < 4; i++) uv.setXY(i, u0 + uv.getX(i) / AN, v1 - (1 - uv.getY(i)) / AN); return q; }), logoMat); return out; }
   /** Slides the pulled-out server forward on its rails. */
   function tickPull(dt) { const id = C.pulled(); if (!id) { pull = { id: null, z: 0 }; return; } if (pull.id !== id) return; pull.z += (PULL - pull.z) * Math.min(1, dt * 5);
     Object.values(world.racks).forEach(w => w.g.children.forEach(c => { if (c.userData.pull === id) c.position.z = pull.z; })); }
@@ -54,7 +65,7 @@ export function installV4(C) {
   function rackSig(r) {
     const st = S(), sw = s => (s ? s.model + '@' + s.u + (s.broken ? 'x' : '') + s.ports.map(p => (p ? 1 : 0)).join('') + JSON.stringify(s.up || s.wired) : '-');
     return [r.model, r.face, r.blanks, r.paint || '', r.nick || '', sw(r.tor), sw(r.torB), (r.xsw || []).map(s => s.id + sw(s)).join(), sw(r.mgmt), JSON.stringify(r.wires), JSON.stringify(r.mods), C.held(r.id) || '', r.feeds.join(), [0, 1].map(i => (HSx.feedLive(st, r, i) ? 1 : 0)).join(''), JSON.stringify(r.taps || {}),
-      r.bays.map(d => (d ? d.model + (d.broken ? 'x' : '') + (d.buildLeft > 0 ? 'b' : '') + (d.hung ? 'h' : '') + (d.off ? 'o' : '') + (d.setup === false ? 's' : '') + d.psu + JSON.stringify(d.links || 0) + (d.mg ?? '_') + (d.parts.nic || 0) + (HSx.targetsOf(d).length ? 'a' : 'i') : '_')).join(','),
+      r.bays.map(d => (d ? d.model + (d.broken ? 'x' : '') + (d.buildLeft > 0 ? 'b' : '') + (d.hung ? 'h' : '') + (d.off ? 'o' : '') + (d.setup === false ? 's' : '') + d.psu + JSON.stringify(d.links || 0) + (d.mg ?? '_') + (d.parts.nic || 0) + (HSx.targetsOf(d).map(t => t === 'agent' ? t : t.cust + (C.custById(t.cust) ? C.brandOf(C.custById(t.cust)).hex : '')).join('+') || 'i') : '_')).join(','),
       JSON.stringify((r.gear || []).map(x => [x.id, x.u, x.broken ? 1 : 0, (st.fws.find(f => f.id === x.id) || {}).broken ? 1 : 0])), r.hold ? 'H' : '', HSx.rackStatus(st, r) ? 0 : 1, r.hot ? 'h' : '', C.pulled() && r.bays.some(d => d && d.id === C.pulled()) ? 'P' + C.pulled() : ''].join('|');
   }
   function buildRack(r) {
@@ -67,7 +78,7 @@ export function installV4(C) {
     addHit(g, W, H - 0.1, 0.6, 0, H / 2, 0.1, { kind: 'rack', id: r.id });
     const cableGeo = {}, plug = [], ledItems = [];
     const addCable = (kind, pts, seg) => { (cableGeo[kind] = cableGeo[kind] || []).push(tubeGeo(pts, cableR(kind), seg)); };
-    const side = W / 2 - 0.074, ports = {}, wires = {};
+    const side = W / 2 - 0.074, ports = {}, wires = {}, brandMarks = { bars: [], logos: [] };
     swList(r).forEach(([k, s]) => { ports[k] = portPos(s.model, s.u); });
     // servers: bay i sits on rack unit 1 + 4i
     const umap = HSx.uMap(r);
@@ -100,7 +111,12 @@ export function installV4(C) {
       // status lights on the front ear: health and activity
       const st1 = C.box(0.006, 0.006, 0.003, C.led(d.broken ? '#ff3344' : d.hung ? '#ff3344' : d.buildLeft > 0 || d.setup === false ? '#ffb020' : d.off ? '#3a3d42' : ok ? '#33ff77' : '#ffb020'), 0.232, y0 + h - 0.012, ZFACE + 0.004, sg); st1.userData.glow = 1; st1.userData.skip = true;
       if (ok) { const a = C.box(0.006, 0.006, 0.003, C.led('#7fe3ff'), 0.232, y0 + h - 0.024, ZFACE + 0.004, sg); a.userData.glow = 1; a.userData.blink = d.id; a.userData.skip = true; }
-      const tag = C.box(0.01, Math.min(h - 0.006, 0.03), 0.003, C.led(HSx.APPS[HSx.cat(d.model).app].color), -0.232, y0 + h / 2, ZFACE + 0.004, sg); tag.userData.skip = true;
+      // whose server is it: a light bar in the customer's colour (split if several share it) and their logo on the face
+      const own = [...new Set(HSx.targetsOf(d).map(t => t === 'agent' ? null : t.cust))].map(id => id && C.custById(id)).filter(Boolean), marks = pulled ? { bars: [], logos: [] } : brandMarks;
+      if (own.length) own.forEach((cu, n) => { const c = C.brandOf(cu).hex, w2 = 0.44 / own.length; marks.bars.push([w2, 0.0045, -0.22 + w2 * (n + 0.5), y0 + 0.0035, ZFACE + 0.008, c]); if (!n) marks.bars.push([0.012, h - 0.005, -0.232, y0 + h / 2, ZFACE + 0.007, c]); });
+      else marks.bars.push([0.012, h - 0.005, -0.232, y0 + h / 2, ZFACE + 0.007, '#3a4350']);
+      if (own.length) { const sz = Math.min(h - 0.008, 0.085); marks.logos.push([sz, -0.22 + sz / 2, y0 + h / 2 + 0.002, ZFACE + 0.0225, own[0]]); }
+      if (pulled) addMarks(marks, sg);
       // rear jacks: each is a target for the crosshair, and each link is a cable down the back
       ref.nics.forEach((v, j) => {
         const a = [v.x, y0 + v.y, ZFACE + v.z + pz]; addHit(g, 0.03, 0.024, 0.03, a[0], a[1], ZFACE + v.z - 0.02, { kind: 'jack', id: d.id, rack: r.id, jack: j }); });
@@ -146,12 +162,16 @@ export function installV4(C) {
     const top = C.box(0.2, 0.012, 0.03, C.led(r.hot ? '#ff3344' : online ? '#33ff77' : '#ffb020'), 0, H + 0.006, D / 2 - 0.05, g); top.userData.glow = 2; top.userData.skip = true;
     const cs = C.plane(W + 0.5, D + 0.5, C.M.contact, 0, 0.006, 0, g); cs.rotation.x = -Math.PI / 2; cs.userData.skip = true;
     const wide = r.nick && r.nick.length > 5, lab = C.label(r.nick || r.label, online ? '#7ad7a0' : '#ffcf73', wide ? 360 : 160, 56, 30); lab.position.set(0, H + 0.25, D / 2 - 0.1); lab.scale.set(wide ? 0.76 : 0.34, 0.12, 1); g.add(lab);
+    // the logos of everyone served from this rack, on a lit sign over the door
+    const who = [...new Set(r.bays.flatMap(d => d ? HSx.targetsOf(d).map(t => t === 'agent' ? '' : t.cust) : []))].map(id => id && C.custById(id)).filter(Boolean).slice(0, 5);
+    const lz = Math.min(0.17, 0.57 / Math.max(1, who.length)); who.forEach((cu, i) => brandMarks.logos.push([lz * 0.94, (i - (who.length - 1) / 2) * lz, H + 0.02 + lz / 2, D / 2 - 0.02, cu]));
+    const markMeshes = addMarks(brandMarks, g);
     // crew paint: side panels, roof and a stripe over the door
     if (r.paint && HSx.PAINTS[r.paint]) { const pm = paint(HSx.PAINTS[r.paint], { roughness: 0.45, metalness: 0.2 });
       [-1, 1].forEach(sx => { C.box(0.006, H - 0.12, D - 0.12, pm, sx * (W / 2 + 0.004), H / 2, 0, g).userData.skip = true; });
       C.box(W - 0.04, 0.006, D - 0.1, pm, 0, H + 0.004, 0, g).userData.skip = true; C.box(W - 0.02, 0.05, 0.008, pm, 0, H - 0.035, D / 2 + 0.006, g).userData.skip = true; }
     // far version: once you walk away the insides are swapped for a few flat boxes (the cabinet itself stays)
-    const keep = new Set([top, cs, lab]), detail = g.children.filter(c => !keep.has(c) && !c.userData.hit);
+    const keep = new Set([top, cs, lab, ...markMeshes]), detail = g.children.filter(c => !keep.has(c) && !c.userData.hit);
     scene.add(g); C.fxRack(r, g);
     const far = farRack(r); far.visible = false; g.add(far);
     world.racks[r.id] = { g, sig: rackSig(r), top, hinge, detail, far, near: true, wires };
@@ -187,7 +207,7 @@ export function installV4(C) {
     if (e[0] === 'j') { const i = r.bays.findIndex(d => d && d.id === e[1]); if (i < 0) return null; const d = r.bays[i], v = serverRef(d.model, d.parts.nic || 0).nics[n]; return v ? new THREE.Vector3(v.x, uY(bayU(i)) + v.y, ZFACE + v.z + (C.pulled() === d.id ? PULL : 0)) : null; }
     if (e[0] === 'n') { const x = (r.gear || []).find(q => q.id === e[1]); return x ? panelPorts(x.u)[n] || null : null; }
     const s = swAt(r, e[1]); return s ? portPos(s.model, s.u)[e[0] === 'u' ? 'up' : 'acc'][n] || null : null; }
-  const WR = installWires({ HSx, scene, world, endPos, zoneOf: C.zoneOf, slotX: C.slotX, zZ: C.zZ, gq: C.gq, get st() { return S(); } });
+  const WR = installWires({ brandOf: C.brandOf, custById: C.custById, HSx, scene, world, endPos, zoneOf: C.zoneOf, slotX: C.slotX, zZ: C.zZ, gq: C.gq, get st() { return S(); } });
   /** Which port of a switch is the crosshair on? point is in world space. Returns {i, up} or null. */
   function portAtPoint(r, k, point, gid) {
     const w = world.racks[r.id], s = k === 'panel' ? null : swAt(r, k), x = k === 'panel' && (r.gear || []).find(q => q.id === gid); if (!w || (!s && !x)) return null; const p = w.g.worldToLocal(point.clone()), P = x ? { acc: panelPorts(x.u), up: [] } : portPos(s.model, s.u); let best = null, bd = 0.011;

@@ -10,6 +10,7 @@
 // a separate management network with remote tools, spare parts on shelves with
 // slide-out upgrades, and a yard: transformers, switchgear with a transfer lever,
 // busways with tap boxes, a chilled-water loop, a fuel tank and weather wear.
+import { BRAND_COLORS, favColor, nextBrand, brandAll, setBrand } from './brands.js';
 const root = {};
 {
 
@@ -668,7 +669,7 @@ const root = {};
       reqs: def.reqs.map(r => Object.assign({ open: false, done: false, appearAt: st.t + 90 }, r)), unmetFor: 0,
       office: `203.0.113.${10 + n * 7}/32`,
       sla: { target: def.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
-    st.customers.push(cu); st.leads = st.leads.filter(x => x !== cid); st.stats.signed = (st.stats.signed || 0) + 1;
+    cu.brand = nextBrand(st, cu.name); st.customers.push(cu); st.leads = st.leads.filter(x => x !== cid); st.stats.signed = (st.stats.signed || 0) + 1;
     say(st, `Signed ${def.name} (${cu.apps.map(a => APPS[a.type].name).join(', ')}) · SLA ${def.sla}% for ${SLA_TERM / DAY} days`, 'good');
     return cu;
   }
@@ -1195,7 +1196,7 @@ const root = {};
       apps: f.apps.map(([type, need], i) => ({ type, need, vlan: 100 + ((n * 37 + i * 211) % 800), net: `${[69, 172, 59, 48, 25][(n + i) % 5]}.${n * 3 + i}.${10 + i}.0/27`, delivered: 0, ok: false, subnet: false, ruleOk: false, sshOk: false })),
       reqs: f.reqs.map(r => Object.assign({ open: false, done: false, appearAt: st.t + 90 }, r)), unmetFor: 0, office: `203.0.113.${(10 + n * 7) % 250}/32`,
       sla: { target: f.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
-    st.customers.push(cu); return cu;
+    cu.brand = nextBrand(st, cu.name); st.customers.push(cu); return cu;
   }
   function bidRfp(st, fid, bid, site) {
     const f = (st.rfps || []).find(x => x.id === fid); bid = Math.max(0.7, Math.min(1.5, +bid || 1)); site = site || 'garage';
@@ -1227,7 +1228,7 @@ const root = {};
       apps: f.apps.map(([type, need], i) => ({ type, need, vlan: 100 + ((n * 37 + i * 211) % 800), net: `${[69, 172, 59, 48, 25][(n + i) % 5]}.${n * 3 + i}.${10 + i}.0/27`, delivered: 0, ok: false, subnet: false, ruleOk: false, sshOk: false })),
       reqs: [], unmetFor: 0, office: `203.0.113.${(10 + n * 7) % 250}/32`,
       sla: { target: f.sla, start: st.t + SLA_GRACE, upT: 0, totT: 0, renewals: 0, misses: 0, income: 0 } };
-    st.customers.push(cu); st.stats.smallJobs = (st.stats.smallJobs || 0) + 1; st.stats.signed = (st.stats.signed || 0) + 1; st.xp += 25;
+    cu.brand = nextBrand(st, cu.name); st.customers.push(cu); st.stats.smallJobs = (st.stats.smallJobs || 0) + 1; st.stats.signed = (st.stats.signed || 0) + 1; st.xp += 25;
     say(st, `Signed small job ${f.name} (${APPS[f.apps[0][0]].name}) · SLA ${f.sla}%`, 'good'); return cu;
   }
   function declineRfp(st, fid) { const n = (st.rfps || []).length; st.rfps = (st.rfps || []).filter(f => f.id !== fid); return st.rfps.length < n; }
@@ -1716,7 +1717,8 @@ const root = {};
   function renameCompany(st, name) { const n = cleanName(name, 40); if (!n) return false; st.name = n; say(st, `The company is now called ${n}`, 'good'); return true; }
 
 
-  function migrate(st) {
+  function migrate(st) { return brandAll(migrateYard(st)); }
+  function migrateYard(st) {
     if (st.v === 4) return st; if (st.v === 3) return migrateWires(st); if (st.v === 2) return migrateUnits(st);
     st.failover = st.failover || 'standby'; st.spares = st.spares || {}; st.orders = st.orders || []; st.jobs = st.jobs || []; st.bus = st.bus || {}; st.labels = st.labels || {}; if (st.shelves == null) st.shelves = 1;
     const top = BREAKERS.length - 1;
@@ -1768,7 +1770,7 @@ const root = {};
     pipeLen, pipePrice, buyPipe, serviceGear, fuelPrice, orderFuel,
     TECH_SKILLS, TECH_RETRAIN, TECH_MAX, TECH_MAX_LVL, TECH_SALARY, team, assignTech, trainTech, fireTech, techSecs, tickGrowth, answerGrowth, GROW_AFTER, GROW_GRACE, moveToRack, saveTemplate, dropTemplate, templateCost, applyTemplate, addTask, doneTask, dropTask,
     GOAL_DEFS, goalNow, goalText, goalPay, tickGoals, WEEK, DRILL_SECS, drillReady, startDrill, tickDrill, PERKS, PERK_XP, crewOf, crewXp, perkSlots, pickPerk, perkOn,
-    KINDS, EV_NAME, nextEvent, tickKinds, sitePremium, addSites, PAINTS, paintRack, nameRack, nameZone, zoneName, renameCompany,
+    KINDS, EV_NAME, nextEvent, tickKinds, sitePremium, addSites, PAINTS, paintRack, nameRack, nameZone, zoneName, renameCompany, BRAND_COLORS, favColor, nextBrand, brandAll, setBrand,
     TRAYS, trayLvl, trayCap, buyTray, rivalOf, rivalTake, rivalIncome, rivalStage, rivalWar, tickRival, matchPoach, winBack, winBackCost, winBackRep, buyoutPrice, buyoutGoals, buyRival, POACH_SECS, POACH_REST, BUYOUT_LVL };
 }
 export const HS = root.HS;

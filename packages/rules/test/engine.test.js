@@ -97,7 +97,7 @@ describe('a working rack', () => {
     const v = HS.sellDevice(st, d.id);
     expect(v).toBeGreaterThan(0);
     expect(v).toBeLessThan(HS.cat('web1').price);
-    expect(st.money).toBe(money + v);
+    expect(st.money).toBeCloseTo(money + v + HS.PATCH.cat6, 6);   // its cable goes back on the reel
     expect(r.bays[3]).toBeNull();
   });
 
@@ -237,14 +237,16 @@ describe('rear network jacks and two switches', () => {
 });
 
 describe('management network', () => {
-  it('needs the purple cable, a linked management switch and the management core for remote tools', () => {
+  it('plugs the purple cables in by itself; remote tools need the management switch and the management core', () => {
     const { st, r } = wiredGarage();
     const d = r.bays[0];
     expect(HS.serverOp(st, d.id, 'reboot', true)).toBe(false);
-    HS.installSwitch(st, r.id, 'mgmt1'); HS.patchAll(st, r.id);
-    expect(d.mg).not.toBeNull();
+    const m0 = st.money; HS.installSwitch(st, r.id, 'mgmt1');
+    expect(m0 - st.money).toBe(HS.cat('mgmt1').price);         // the cables are free
+    expect(r.bays.filter(Boolean).every(x => x.mg != null)).toBe(true);
     expect(HS.managed(st, r, d)).toBe(false);
-    HS.buyNetGear(st, 'garage', 'mgmtcore'); expect(HS.mgmtUplink(st, r.id)).toBe(true);
+    HS.buyNetGear(st, 'garage', 'mgmtcore'); expect(r.mgmt.wired).toBe(true);
+    expect(HS.managed(st, r, HS.installServer(st, r.id, 'web1'))).toBe(true);
     expect(HS.managed(st, r, d)).toBe(true);
     d.hung = true; HS.tick(st);
     expect(st.tickets.some(t => t.key === 'hung:' + d.id)).toBe(true);
@@ -401,7 +403,7 @@ describe('old saves', () => {
     old.racks.forEach(q => { delete q.torB; delete q.mgmt; delete q.taps; q.feeds = q.feeds.filter(Boolean); q.bays.forEach(d => { if (d) { delete d.links; delete d.mg; delete d.setup; delete d.parts.nic; delete d.parts.fan; } }); });
     HS.migrate(old);
     const q = old.racks[0];
-    expect(old.v).toBe(3);
+    expect(old.v).toBe(4);
     expect(q.mgmt.wired).toBe(true);
     expect(q.bays[0].links[0]).toMatchObject({ sw: 'A' });
     expect(old.sites.garage.pw.A.ats).toBe(true);
@@ -415,12 +417,12 @@ describe('old saves', () => {
 });
 
 describe('true 42U racks', () => {
-  it('fills by rack unit: 38 one-U servers fit under the switches, the 39th does not', () => {
+  it('fills by rack unit: 42 one-U servers fill an empty rack, the 43rd does not fit', () => {
     const st = HS.create({ seed: 5, money: 1e6 }); st.freeUnlock = true;
     const r = HS.buyRack(st, 'GA', 0, 'rack1');
-    for (let i = 0; i < 38; i++) expect(HS.installServer(st, r.id, 'web1')).toBeTruthy();
+    for (let i = 0; i < 42; i++) expect(HS.installServer(st, r.id, 'web1')).toBeTruthy();
     expect(HS.installServer(st, r.id, 'web1')).toBeNull();
-    expect(HS.usedU(r)).toBe(38);
+    expect(HS.usedU(r)).toBe(42);
     expect(HS.rackFreeU(r)).toBe(0);
   });
   it('stacks new servers from the bottom at their real height', () => {
@@ -431,7 +433,7 @@ describe('true 42U racks', () => {
     expect(r.bays.indexOf(b)).toBe(4);   // U5 to U6
     expect(r.bays.indexOf(c)).toBe(6);   // U7
     expect(HS.installServer(st, r.id, 'web1', 2)).toBeNull();   // inside the 4U node
-    for (let i = 0; i < 7; i++) HS.installServer(st, r.id, 'sto1');   // 28U more: 35 used
+    for (let i = 0; i < 8; i++) HS.installServer(st, r.id, 'sto1');   // 32U more: 39 used
     expect(HS.installServer(st, r.id, 'gpu1')).toBeNull();     // only 3U left
     expect(HS.installServer(st, r.id, 'db1')).toBeTruthy();
   });
@@ -446,17 +448,18 @@ describe('true 42U racks', () => {
     expect(r.bays[0]).toBe(d);
     HS.moveDevice(st, d.id, 30); HS.compactRack(st, r.id);
     expect(r.bays.slice(0, 4).every(Boolean)).toBe(true);
-    expect(HS.moveDevice(st, d.id, 39)).toBe(false);           // the top 4U belong to the switches
+    expect(HS.moveDevice(st, d.id, 42)).toBe(false);           // the switch is there
+    expect(HS.moveDevice(st, d.id, 41)).toBe(true);
   });
   it('mounts firewalls and a rack UPS in the rack, using its space and power', () => {
     const { st, r } = wiredGarage(); st.freeUnlock = true; st.money = 1e6; st.level = 12;
     const w0 = HS.rackWatts(r), f = HS.buyFirewall(st, 'fw3', 'garage', r.id);
     expect(f.rack).toBe(r.id);
-    expect(HS.usedU(r)).toBe(4 + 3);
+    expect(HS.usedU(r)).toBe(4 + 1 + 3);
     expect(HS.rackWatts(r)).toBe(w0 + HS.cat('fw3').watts);
     const y = HS.buyRackUps(st, r.id);
-    expect(r.gear.find(x => x.id === f.id).u).toBe(36);          // firewalls go up under the switches (U36 to U38)
-    expect(y.u).toBe(5); expect(HS.usedU(r)).toBe(9);
+    expect(r.gear.find(x => x.id === f.id).u).toBe(39);          // network gear goes to the top (U39 to U41, under the switch)
+    expect(y.u).toBe(5); expect(HS.usedU(r)).toBe(10);
     expect(HS.moveDevice(st, y.id, 34)).toBe(true);
     expect(HS.moveDevice(st, f.id, 33)).toBe(false);           // 3U does not fit over the rack UPS
     const f2 = HS.buyFirewall(st, 'fw1', 'garage');             // no rack named: it picks one and mounts itself
@@ -478,16 +481,16 @@ describe('true 42U racks', () => {
     const devs = r.bays.filter(Boolean), old = JSON.parse(JSON.stringify(st));
     const q = old.racks[0], eight = Array(8).fill(null); q.bays.filter(Boolean).forEach((d, i) => { eight[i * 2] = d; }); q.bays = eight; delete q.gear; old.v = 2;
     HS.migrate(old);
-    expect(old.v).toBe(3);
+    expect(old.v).toBe(4);
     expect(q.bays.length).toBe(HS.RACK_U);
     expect(q.bays.slice(0, 4).map(d => d.id)).toEqual(devs.map(d => d.id));
-    expect(HS.rackFreeU(q)).toBe(34);
+    expect(HS.rackFreeU(q)).toBe(42 - 5);
     run(old, 5);
     expect(HS.rackStatus(old, q)).toBe('');
   });
-  it('a rack kit may hold as much as fits in 38U', () => {
+  it('a rack kit may hold as much as fits in 42U with its switch', () => {
     const st = HS.create({ seed: 5, money: 1e6 }); st.freeUnlock = true;
-    const many = { model: 'rack1', tor: 'tor1', bays: Array(39).fill({ m: 'web1', self: false }) };
+    const many = { model: 'rack1', tor: 'tor1', bays: Array(42).fill({ m: 'web1', self: false }) };
     expect(HS.orderKit(st, many, 'garage')).toBeNull();
     const k = HS.orderKit(st, Object.assign({}, many, { bays: Array(20).fill({ m: 'web1', self: false }) }), 'garage');
     run(st, 21);
@@ -778,5 +781,113 @@ describe('crew add-ons: goals, drills, perks', () => {
     expect(HS.perkOn(st, 'hands')).toBe(true);
     st.money = 1e6; const d = HS.installServer(st, r.id, 'web1'); HS.serverOp(st, d.id, 'setup');
     expect(d.buildLeft).toBeLessThan(HS.SETUP_SECS);
+  });
+});
+
+describe('hands-on racks: any slot, wires, hooks, modules', () => {
+  const J = (d, n) => `j:${d.id}:${n}`;
+  function bigGarage() { const g = wiredGarage(); g.st.money = 1e6; g.st.level = 12; g.st.freeUnlock = true; return g; }
+
+  it('puts switches and patch panels in any slot, as many as fit', () => {
+    const { st, r } = bigGarage();
+    expect(r.tor.u).toBe(42);
+    const x = HS.installSwitch(st, r.id, 'tor1', 'XA', 20), y = HS.installSwitch(st, r.id, 'tor2', 'XB', 10);
+    expect([x.u, y.u]).toEqual([20, 10]);
+    expect(HS.installSwitch(st, r.id, 'tor1', 'XB', 20)).toBeNull();          // taken
+    expect(HS.installSwitch(st, r.id, 'tor1', 'XB', 43)).toBeNull();          // no such unit
+    expect(HS.allSw(r).length).toBe(3);
+    expect(HS.buyPanel(st, r.id, 30).u).toBe(30); expect(HS.buyPanel(st, r.id, 31)).toBeNull();
+    expect(HS.moveDevice(st, r.tor.id, 5)).toBe(true); expect(r.tor.u).toBe(5);
+    expect(HS.device(st, x.id)).toBe(x); expect(HS.rackOf(st, x.id)).toBe(r);
+    HS.compactRack(st, r.id); expect([r.tor.u, x.u, y.u]).toEqual([5, 20, 10]);   // network gear stays where you put it
+    const w = HS.swWatts(r); expect(w).toBe(HS.cat('tor1').watts * 2 + HS.cat('tor2').watts);
+  });
+
+  it('extra switches add ports, carry traffic through their own uplink and can fail', () => {
+    const { st, r } = bigGarage();
+    const x = HS.installSwitch(st, r.id, 'tor1', 'XB'), d = r.bays[0];
+    expect(HS.patchJack(st, d.id, 1, x.id)).toBe(true);
+    expect(d.links[1]).toMatchObject({ sw: x.id }); expect(HS.netOf(st, r, d).dual).toBe(false);   // no uplink yet
+    expect(HS.cable(st, r.id, 'net', 'garage:coreB', 'cat6', null, null, x.id)).toBe(true);
+    expect(HS.netOf(st, r, d).dual).toBe(true); expect(r.net.length).toBe(2);
+    HS.setSwitchSide(st, r.id, x.id, 'A'); expect(HS.netOf(st, r, d).dual).toBe(false); expect(HS.netOf(st, r, d).a).toBe(2);
+    x.broken = true; expect(HS.netOf(st, r, d).a).toBe(1); HS.tick(st); expect(st.tickets.some(t => t.key === 'dev:' + x.id)).toBe(true); HS.repair(st, x.id);
+    expect(HS.sellDevice(st, x.id)).toBe(0);                                  // still has a server on it
+    HS.unpatchJack(st, d.id, 1); expect(HS.sellDevice(st, x.id)).toBeGreaterThan(0);
+    expect(r.wires.some(w => HS.wireAt(r, w.a) && [w.a, w.b].some(k => k.includes(x.id)))).toBe(false);
+  });
+
+  it('unplugs one end and leaves it hanging, plugs it back in, or takes the whole cable out', () => {
+    const { st, r } = wiredGarage(); const d = r.bays[0], w = HS.wireAt(r, J(d, 0)), port = d.links[0].port;
+    const m0 = st.money;
+    expect(HS.unplugEnd(st, r.id, w.i, 'b')).toBe(true);
+    expect(w).toMatchObject({ a: J(d, 0), b: null }); expect(d.links[0]).toBeNull(); expect(r.tor.ports[port]).toBeNull(); expect(HS.netOf(st, r, d).up).toBe(false);
+    expect(HS.replugWire(st, r.id, w.i, J(r.bays[1], 1))).toBe(false);         // a server cannot plug into a server
+    expect(HS.replugWire(st, r.id, w.i, 's:A:30', ['L3', 'L4', 'nonsense'])).toBe(true);
+    expect(d.links[0]).toMatchObject({ sw: 'A', port: 30 }); expect(w.h).toEqual(['L3', 'L4']); expect(st.money).toBe(m0);
+    expect(HS.unplugEnd(st, r.id, w.i, 'a')).toBe(true); expect(HS.wireAt(r, 's:A:30')).toBe(w);
+    expect(HS.replugWire(st, r.id, w.i, J(d, 1))).toBe(true); expect(d.links[1]).toMatchObject({ port: 30 });
+    expect(HS.removeWire(st, r.id, w.i)).toBe(true); expect(st.money).toBe(m0 + HS.PATCH.cat6); expect(HS.wireAt(r, 's:A:30')).toBeNull();
+  });
+
+  it('refuses ports that are taken, missing or the wrong kind', () => {
+    const { st, r } = wiredGarage(); const d = r.bays[0], n = r.wires.length, m0 = st.money;
+    [[J(d, 1), 's:A:0'], [J(d, 1), 's:A:99'], [J(d, 1), 'u:A:1'], [J(d, 1), 'c:garage:coreA:5'], ['u:A:1', 'c:warehouse:coreA:1'], [J(d, 9), 's:A:9'], ['constructor', 's:A:9'], [null, 's:A:9'], ['s:Z9:1', J(d, 1)]]
+      .forEach(([a, b]) => expect(HS.plugWire(st, r.id, a, b, 'cat6')).toBeNull());
+    expect(HS.plugWire(st, r.id, J(d, 1), 's:A:9', 'string')).toBeNull();
+    expect(r.wires.length).toBe(n); expect(st.money).toBe(m0);
+    st.money = 0; expect(HS.plugWire(st, r.id, J(d, 1), 's:A:9', 'cat6', [], true)).toBeNull();   // no free cables for the asking
+  });
+
+  it('a patch panel joins the port on top to the one under it, at the speed of the slowest cable', () => {
+    const { st, r } = bigGarage(); const d = r.bays[0], p = HS.buyPanel(st, r.id); d.parts.nic = 2; HS.installSwitch(st, r.id, 'tor2');
+    const N = HS.cat('panel1').pairs; HS.unpatchJack(st, d.id, 0);
+    HS.plugWire(st, r.id, J(d, 0), `n:${p.id}:3`, 'dac'); expect(d.links[0]).toBeNull();
+    HS.plugWire(st, r.id, `n:${p.id}:${3 + N}`, 's:A:29', 'cat6');
+    expect(d.links[0]).toEqual({ sw: 'A', port: 29, ctype: 'cat6' }); expect(HS.linkGbps(r, d, d.links[0])).toBe(10); expect(HS.netOf(st, r, d).up).toBe(true);
+    // an uplink can cross a panel too
+    HS.plugWire(st, r.id, 'u:A:2', `n:${p.id}:0`, 'cat6'); expect(r.tor.up[2]).toBeNull();
+    HS.plugWire(st, r.id, `n:${p.id}:${N}`, 'c:garage:coreB:7', 'cat6'); expect(r.tor.up[2]).toMatchObject({ core: 'garage:coreB', port: 7 });
+    expect(HS.corePortFree(st, 'garage:coreB', 7)).toBe(false);
+    expect(HS.sellDevice(st, p.id)).toBe(0);                                  // cables in it
+  });
+
+  it('fiber needs a module clicked into both ports; copper and DAC never do', () => {
+    const { st, r } = bigGarage(); const d = r.bays[0]; d.parts.nic = 3; HS.installSwitch(st, r.id, 'tor2');
+    const a = J(d, 1), b = 's:A:20';
+    expect(HS.canPlug(st, r, a, null, 'mmf')).toBe('module'); expect(HS.plugWire(st, r.id, a, b, 'mmf')).toBeNull();
+    const m0 = st.money; expect(HS.fitModule(st, r.id, a, 'q100')).toBe(true); expect(m0 - st.money).toBe(HS.OPTICS.q100.price);
+    st.optics.q100 = 1; expect(HS.fitModule(st, r.id, b, 'q100')).toBe(true); expect(st.optics.q100).toBe(0);
+    const w = HS.plugWire(st, r.id, a, b, 'mmf'); expect(w).toBeTruthy(); expect(d.links[1].ctype).toBe('mmf');
+    expect(HS.pullModule(st, r.id, b)).toBe(false);                           // the cable is still in it
+    HS.removeWire(st, r.id, w.i); expect(HS.pullModule(st, r.id, b)).toBe(true); expect(st.optics.q100).toBe(1);
+    expect(HS.plugWire(st, r.id, J(d, 1), 's:A:21', 'dac')).toBeTruthy();
+    st.pro = true; st.optics.q100 = 0; expect(HS.fitModule(st, r.id, 's:A:22', 'q100')).toBe(false);   // Pro networking: stock only
+    HS.unpatchServer(st, d.id); HS.sellDevice(st, d.id); expect(st.optics.q100).toBe(1);   // modules in sold gear come back
+  });
+
+  it('cabling a whole rack uses the modules you have and falls back to DAC', () => {
+    const { st, r } = bigGarage(); const d = r.bays[0]; HS.installSwitch(st, r.id, 'tor2'); d.parts.nic = 3; HS.unpatchJack(st, d.id, 0);
+    HS.patchAll(st, r.id); expect(d.links[0].ctype).toBe('dac');
+    HS.unpatchJack(st, d.id, 0); st.optics.q100 = 2; HS.patchAll(st, r.id); expect(d.links[0].ctype).toBe('mmf'); expect(st.optics.q100).toBe(0);
+  });
+
+  it('a version 3 save keeps every server, cable and uplink working', () => {
+    const { st, r } = bigGarage(); HS.installSwitch(st, r.id, 'tor2', 'B'); HS.installSwitch(st, r.id, 'mgmt1'); HS.buyNetGear(st, 'garage', 'mgmtcore');
+    HS.moveDevice(st, r.mgmt.id, 39); r.bays[1].parts.nic = 3; st.optics.q100 = 4; HS.patchAll(st, r.id); HS.cable(st, r.id, 'net', 'garage:coreB', 'mmf', null, null, 'B');
+    const old = JSON.parse(JSON.stringify(st)), q = old.racks[0], links = q.bays.filter(Boolean).map(d => d.links);
+    old.v = 3; q.bays.length = 38; delete q.wires; delete q.mods; delete q.xsw; [q.tor, q.torB, q.mgmt].forEach(s => delete s.u); old.cores.forEach(c => delete c.mods);
+    HS.migrate(old);
+    expect(old.v).toBe(4); expect(q.bays.length).toBe(42); expect([q.tor.u, q.torB.u, q.mgmt.u]).toEqual([42, 40, 39]);
+    expect(q.bays.filter(Boolean).map(d => d.links)).toEqual(links); expect(q.torB.up[0]).toEqual(r.torB.up[0]); expect(old.cores[1].mods).toEqual(st.cores[1].mods);
+    const m0 = old.money; HS.removeWire(old, q.id, q.wires[0].i); expect(old.money).toBe(m0);
+    run(old, 5); expect(HS.rackStatus(old, q)).toBe('');
+  });
+
+  it('a template brings back extra switches and panels in their slots', () => {
+    const { st, r } = bigGarage(); HS.installSwitch(st, r.id, 'tor1', 'XB', 20); HS.buyPanel(st, r.id, 25);
+    const t = HS.saveTemplate(st, r.id, 'Two rows'), r2 = HS.buyRack(st, 'GA', 1), cost = HS.templateCost(st, t.id, r2.id), m0 = st.money;
+    HS.applyTemplate(st, t.id, r2.id);
+    expect(r2.xsw[0]).toMatchObject({ u: 20, side: 'B' }); expect(HS.panels(r2)[0].u).toBe(25); expect(m0 - st.money).toBeGreaterThanOrEqual(cost);
   });
 });

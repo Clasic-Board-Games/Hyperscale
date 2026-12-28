@@ -11,7 +11,7 @@ export const ACTIONS = [
   'createSubnet', 'addRule', 'removeRule', 'addRule443', 'addRuleSsh', 'blockAttack', 'startProject', 'boostProject', 'upgradePart', 'addPsu',
   'repair', 'replace', 'refuel', 'swapFilter', 'swapBattery', 'resetBreaker', 'resetGenerator', 'testGenerators', 'hireTech',
   'patchServer', 'unpatchServer', 'patchAll', 'moveDevice', 'compactRack', 'buyRackUps', 'mountFirewall', 'buyLicense', 'buyFloor', 'orderKit', 'placeKit', 'openSite', 'buyFiber',
-  'patchJack', 'unpatchJack', 'patchMgmt', 'unpatchMgmt', 'mgmtUplink', 'setFailover', 'serverOp', 'setupAll',
+  'patchJack', 'unpatchJack', 'patchMgmt', 'unpatchMgmt', 'mgmtUplink', 'plugWire', 'unplugEnd', 'replugWire', 'removeWire', 'fitModule', 'pullModule', 'buyPanel', 'setSwitchSide', 'setFailover', 'serverOp', 'setupAll',
   'buyShelf', 'orderPart', 'stockOrder', 'fitPart', 'sellSpare', 'copySetup', 'orderFit', 'doJob', 'cancelJobs',
   'buyTransformer', 'setBreaker', 'buyRun', 'buyAts', 'throwLever', 'resetSide', 'buyBusway', 'tapRack', 'untapRack', 'resetTap', 'setLabel',
   'buyPipe', 'serviceGear', 'orderFuel',

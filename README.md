@@ -29,7 +29,7 @@ refurb, GPU shortages) · **rooftop solar, battery bank and time-of-day power ra
 trophy wall.
 
 **Rear cabling and management (v4):** every network jack is on the back of the server (2 per server, 4 on GPU and
-storage), each rack takes a primary and a backup ToR at the top facing the hot aisle, link speed is the slowest of
+storage), each rack takes primary and backup switches facing the hot aisle, link speed is the slowest of
 network card (1G to 800G), cable and switch port, and the host picks standby failover or load sharing. A purple 1G
 management network (one switch per rack, a core at the NOC wall) gives remote reboot, power, health, diagnose and
 remote setup; technicians and Agent Ops skip unmanaged servers. · **Slide-out upgrades:** servers slide out on rails
@@ -39,10 +39,20 @@ switchgear with sized breakers, UPS, overhead busway and tap boxes, once for sid
 transfer lever until an automatic transfer switch is bought; chilled-water loop, fuel truck and weather wear.
 Old saves are migrated on load (`HS.migrate`) and keep running.
 
-**True 42U racks (v5):** a rack fills by rack unit, not by fixed bays. U39 to U42 hold ToR A, the cable manager,
-ToR B and the management switch; servers (1U, 2U or 4U), firewalls (1U to 3U) and a 2U rack UPS share the 38U below.
-New gear stacks into the lowest free space that fits and can be moved to any free U. Space, tap-box power, cooling
-per rack and free switch ports are the limits. Saves from before are compacted on load.
+**True 42U racks (v5):** a rack fills by rack unit, not by fixed bays. Servers (1U, 2U or 4U), switches, patch panels
+(2U), firewalls (1U to 3U) and a 2U rack UPS go in any slot that fits, as many as fit. Servers stack from the bottom
+and network gear from the top, and anything can be moved to any free U. Space, tap-box power, cooling per rack and free
+switch ports are the limits.
+
+**Hands-on cabling (v6):** network cables are run by hand at the back of the rack. Aim at a port and press E to pick a
+cable up, clip it into the hooks on the rack posts (and the ceiling holders for uplinks), then plug it in. T routes it
+for you, R changes the cable type, X steps back one hook. E on a plugged end unplugs just that end, which can hang
+loose; holding X takes the whole cable out and refunds what it cost. Fiber needs an SFP module clicked into each port.
+Patch panels join each top port to the one under it. Power and management cables plug themselves in. Traffic shows as
+balls in each customer's colour (tablet, Network page, turns them off). Phones get buttons for the same actions.
+In the engine every network cable is one entry in `rack.wires` (`a` and `b` ends such as `j:<server>:<jack>` or
+`s:A:<port>`, `null` for a loose end, `h` for hooks); links, switch ports and uplinks are worked out from it by
+`HS.rewire`. Older saves are migrated on load and keep their cables.
 
 ## Run it locally
 

@@ -7,22 +7,25 @@ import { bake, baked, template } from './assets/bake.js';
 import { U, RACK, M as KM, LED, leds, box as kbox, rbox, cyl, paint, label as klabel, at, inst, G, pipe as kpipe } from './assets/kit.js';
 import { server, netSwitch, firewall, blank, SERVERS, CABLE } from './assets/it.js';
 import { rackFrame, ZFACE, ZREAR, uY } from './assets/rack.js';
+import { installWires, hooksModel, holderModel, panelModel, panelPorts, hookPos, HOOKS, HOLDER, isHolder } from './wires.js';
 import * as PLANT from './assets/plant.js';
 import * as YARD from './assets/yard.js';
 import * as SITE from './assets/site.js';
 
-const { W, D, H, RAIL } = RACK;
+const { W, D, H, RAIL } = RACK, CABLES_FIBER = new Set(['mmf', 'smf']);
 export const SPEEDS = ['1G', '10G', '25G', '100G', '400G', '800G'];
 const hitMat = new THREE.MeshBasicMaterial({ visible: false });
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
-const SW_U = { A: 42, B: 40, M: 39 }, MGR_U = 41, PULL = 0.62;
+const PULL = 0.62;
 export const swModel = m => (m === 'tor3' ? 'tor2' : m);
-export const swKey = k => (k === 'B' ? 'torB' : k === 'M' ? 'mgmt' : 'tor');
+/** Every switch in a rack as [key, switch]: A primary, B backup, extra ones by id, M management. */
+export const swList = r => [['A', r.tor], ['B', r.torB], ...(r.xsw || []).map(s => [s.id, s]), ['M', r.mgmt]].filter(x => x[1]);
+export const swAt = (r, k) => (swList(r).find(x => x[0] === k) || [])[1] || null;
 
 function swTemplate(model) { const key = 'sw:' + model; if (!template(key)) baked(key, () => netSwitch(swModel(model), { cables: false, usedList: [], uplinks: [] })); return template(key); }
 /** Port centres of a switch in rack-local coordinates (the switch faces the back of the rack). */
-export function portPos(model, k) {
-  const P = swTemplate(model).userData.ports, y0 = uY(SW_U[k]);
+export function portPos(model, u) {
+  const P = swTemplate(model).userData.ports, y0 = uY(u);
   return { acc: P.acc.map(([x, y]) => new THREE.Vector3(-x, y0 + y, ZREAR - 0.004)), up: P.up.map(([x, y]) => new THREE.Vector3(-x, y0 + y, ZREAR - 0.004)) };
 }
 const cableR = k => (k === 'cat6' || k === 'mgmt' ? 0.0024 : k === 'dac' ? 0.0028 : 0.0018);
@@ -49,8 +52,8 @@ export function installV4(C) {
     Object.values(world.racks).forEach(w => w.g.children.forEach(c => { if (c.userData.pull === id) c.position.z = pull.z; })); }
   const bayU = i => 1 + i;   // r.bays[i] sits with its bottom edge at U(i+1)
   function rackSig(r) {
-    const st = S(), sw = s => (s ? s.model + (s.broken ? 'x' : '') + s.ports.map(p => (p ? 1 : 0)).join('') + JSON.stringify(s.up || s.wired) : '-');
-    return [r.model, r.face, r.blanks, r.paint || '', r.nick || '', sw(r.tor), sw(r.torB), sw(r.mgmt), r.feeds.join(), [0, 1].map(i => (HSx.feedLive(st, r, i) ? 1 : 0)).join(''), JSON.stringify(r.taps || {}),
+    const st = S(), sw = s => (s ? s.model + '@' + s.u + (s.broken ? 'x' : '') + s.ports.map(p => (p ? 1 : 0)).join('') + JSON.stringify(s.up || s.wired) : '-');
+    return [r.model, r.face, r.blanks, r.paint || '', r.nick || '', sw(r.tor), sw(r.torB), (r.xsw || []).map(s => s.id + sw(s)).join(), sw(r.mgmt), JSON.stringify(r.wires), JSON.stringify(r.mods), C.held(r.id) || '', r.feeds.join(), [0, 1].map(i => (HSx.feedLive(st, r, i) ? 1 : 0)).join(''), JSON.stringify(r.taps || {}),
       r.bays.map(d => (d ? d.model + (d.broken ? 'x' : '') + (d.buildLeft > 0 ? 'b' : '') + (d.hung ? 'h' : '') + (d.off ? 'o' : '') + (d.setup === false ? 's' : '') + d.psu + JSON.stringify(d.links || 0) + (d.mg ?? '_') + (d.parts.nic || 0) + (HSx.targetsOf(d).length ? 'a' : 'i') : '_')).join(','),
       JSON.stringify((r.gear || []).map(x => [x.id, x.u, x.broken ? 1 : 0, (st.fws.find(f => f.id === x.id) || {}).broken ? 1 : 0])), r.hold ? 'H' : '', HSx.rackStatus(st, r) ? 0 : 1, r.hot ? 'h' : '', C.pulled() && r.bays.some(d => d && d.id === C.pulled()) ? 'P' + C.pulled() : ''].join('|');
   }
@@ -64,18 +67,19 @@ export function installV4(C) {
     addHit(g, W, H - 0.1, 0.6, 0, H / 2, 0.1, { kind: 'rack', id: r.id });
     const cableGeo = {}, plug = [], ledItems = [];
     const addCable = (kind, pts, seg) => { (cableGeo[kind] = cableGeo[kind] || []).push(tubeGeo(pts, cableR(kind), seg)); };
-    const anySw = r.tor || r.torB || r.mgmt, side = W / 2 - 0.074, ports = {};
-    ['A', 'B', 'M'].forEach(k => { const s = r[swKey(k)]; if (s) ports[k] = portPos(s.model, k); });
+    const side = W / 2 - 0.074, ports = {}, wires = {};
+    swList(r).forEach(([k, s]) => { ports[k] = portPos(s.model, s.u); });
     // servers: bay i sits on rack unit 1 + 4i
     const umap = HSx.uMap(r);
     // firewalls and rack UPS units mounted in the rack
     (r.gear || []).forEach(x => { const c = HSx.cat(x.model), n = HSx.uOf(x.model), y = uY(x.u), fw = c.kind === 'firewall' ? st.fws.find(f => f.id === x.id) : null;
+      if (c.kind === 'panel') { const p = baked('panel', panelModel); p.rotation.y = Math.PI; p.position.set(0, y, ZREAR); g.add(p); addHit(g, 0.45, n * U - 0.003, 0.016, 0, y + n * U / 2, ZREAR - 0.022, { kind: 'panel', id: x.id, rack: r.id }); return; }
       const m = fw ? baked('fw:' + x.model, () => firewall(x.model)) : baked('rups', rackUpsModel); m.position.set(0, y, ZFACE); g.add(m);
       const bad = fw ? fw.broken : x.broken, lit = C.box(0.006, 0.006, 0.003, C.led(bad ? '#ff3344' : !fw && r.hold ? '#ffb020' : '#33ff77'), 0.232, y + n * U - 0.012, ZFACE + 0.004, g); lit.userData.glow = 1; lit.userData.skip = true;
       addHit(g, 0.45, n * U - 0.004, 0.02, 0, y + n * U / 2, ZFACE + 0.012, { kind: 'gear', id: x.id, rack: r.id, fw: !!fw });
       // a rack firewall comes cabled: one link to each ToR and a purple management cable, run up the back like the server cables
-      if (fw) [['A', 'dac', 0], ['B', 'dac', 1], ['M', 'mgmt', 2]].forEach(([k, ct, n2]) => { const P = ports[k]; if (!P || !P.acc.length) return; const p = P.acc[P.acc.length - 1 - (k === 'M' ? 0 : n2)], ax = 0.12 - n2 * 0.03, ay = y + n * U / 2, zb = ZREAR - 0.056 - n2 * 0.004, bx = side - 0.05 - n2 * 0.008;
-        addCable(ct, [[ax, ay, ZFACE - 0.3], [ax, ay, zb + 0.03], [ax + 0.02, ay + 0.012, zb], [bx - 0.02, ay + 0.03, zb], [bx, ay + 0.06, zb], [bx, p.y - 0.04, zb], [bx - 0.03, p.y - 0.012, ZREAR - 0.04], [p.x + 0.02, p.y - 0.012, ZREAR - 0.036], [p.x, p.y - 0.006, ZREAR - 0.04], [p.x, p.y, ZREAR - 0.014]], 20); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, ct === 'mgmt' ? '#cdb6ff' : '#2b2f36']); }); });
+      if (fw) [['A', 'dac', 0], ['B', 'dac', 1], ['M', 'mgmt', 2]].forEach(([k, ct, n2]) => { const P = ports[k]; if (!P || !P.acc.length) return; const p = P.acc[P.acc.length - 1 - (k === 'M' ? 0 : n2)], ax = 0.12 - n2 * 0.03, ay = y + n * U / 2, zb = ZREAR - 0.056 - n2 * 0.004, bx = side - 0.05 - n2 * 0.008, dy = p.y >= ay ? 1 : -1;
+        addCable(ct, [[ax, ay, ZFACE - 0.3], [ax, ay, zb + 0.03], [ax + 0.02, ay + 0.012, zb], [bx - 0.02, ay + dy * 0.03, zb], [bx, ay + dy * 0.06, zb], [bx, p.y - dy * 0.04, zb], [bx - 0.03, p.y - dy * 0.012, ZREAR - 0.04], [p.x + 0.02, p.y - dy * 0.012, ZREAR - 0.036], [p.x, p.y - dy * 0.006, ZREAR - 0.04], [p.x, p.y, ZREAR - 0.014]], 20); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, ct === 'mgmt' ? '#cdb6ff' : '#2b2f36']); }); });
     r.bays.forEach((d, i) => {
       const y0 = uY(bayU(i));
       if (!d) { if (r.blanks && !umap[i]) { const b = baked('blank', () => blank(1)); b.position.set(0, y0, ZFACE); g.add(b); } return; }
@@ -99,39 +103,40 @@ export function installV4(C) {
       const tag = C.box(0.01, Math.min(h - 0.006, 0.03), 0.003, C.led(HSx.APPS[HSx.cat(d.model).app].color), -0.232, y0 + h / 2, ZFACE + 0.004, sg); tag.userData.skip = true;
       // rear jacks: each is a target for the crosshair, and each link is a cable down the back
       ref.nics.forEach((v, j) => {
-        const a = [v.x, y0 + v.y, ZFACE + v.z + pz]; addHit(g, 0.03, 0.024, 0.03, a[0], a[1], ZFACE + v.z - 0.02, { kind: 'jack', id: d.id, rack: r.id, jack: j });
-        const L = (d.links || [])[j]; if (!L || !ports[L.sw] || !ports[L.sw].acc[L.port]) return;
-        const p = ports[L.sw].acc[L.port], si = L.sw === 'B' ? 1 : 0, dir = si ? -1 : 1, ym = uY(MGR_U) + U / 2 + dir * 0.006 + ((L.port % 3) - 1) * 0.002;
-        const bx = side - si * 0.015 + ((L.port % 3) - 1) * 0.004, bz = ZREAR - 0.05 - (L.port % 4) * 0.004, za = Math.min(ZFACE + v.z, ZREAR) - 0.04;
-        addCable(L.ctype, [[a[0], a[1], a[2] - 0.02], [a[0], a[1], za + pz * 0.5], [a[0] + 0.02, a[1] + 0.012, za - 0.008], [bx - 0.02, a[1] + 0.03, bz], [bx, a[1] + 0.07, bz], [bx, ym - 0.08, bz], [bx - 0.02, ym - 0.01, ZREAR - 0.034], [bx - 0.05, ym, ZREAR - 0.03], [p.x + 0.03, ym, ZREAR - 0.03], [p.x, ym + dir * 0.006, ZREAR - 0.034], [p.x, p.y - dir * 0.006, ZREAR - 0.04], [p.x, p.y, ZREAR - 0.014]]);
-        plug.push([a[0], a[1], a[2] - 0.008, 0.012, 0.009, 0.016, L.ctype === 'cat6' ? '#dfe6ea' : '#b9bec4']); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, L.ctype === 'cat6' ? '#dfe6ea' : '#b9bec4']);
-        ledItems.push([p.x + 0.005, p.y + 0.0075, ZREAR - 0.003, 0.003, 0.0016, 0.001, ok ? LED.green : LED.amber]);
-      });
+        const a = [v.x, y0 + v.y, ZFACE + v.z + pz]; addHit(g, 0.03, 0.024, 0.03, a[0], a[1], ZFACE + v.z - 0.02, { kind: 'jack', id: d.id, rack: r.id, jack: j }); });
       // purple management cable
       const mv = ref.mgmt, ma = [mv.x, y0 + mv.y, ZFACE + mv.z + pz]; addHit(g, 0.026, 0.024, 0.03, ma[0], ma[1], ZFACE + mv.z - 0.02, { kind: 'mjack', id: d.id, rack: r.id });
-      if (d.mg != null && ports.M && ports.M.acc[d.mg]) { const p = ports.M.acc[d.mg], bx = side - 0.03, bz = ZREAR - 0.07, ym = uY(SW_U.M) - 0.02, za = Math.min(ZFACE + mv.z, ZREAR) - 0.04;
-        addCable('mgmt', [[ma[0], ma[1], ma[2] - 0.02], [ma[0], ma[1], za + pz * 0.5], [ma[0] + 0.02, ma[1] + 0.012, za - 0.008], [bx - 0.02, ma[1] + 0.03, bz], [bx, ma[1] + 0.07, bz], [bx, ym - 0.08, bz], [bx - 0.03, ym, ZREAR - 0.03], [p.x + 0.03, ym, ZREAR - 0.03], [p.x, ym + 0.006, ZREAR - 0.034], [p.x, p.y, ZREAR - 0.014]]);
+      if (d.mg != null && ports.M && ports.M.acc[d.mg]) { const p = ports.M.acc[d.mg], bx = side - 0.03, bz = ZREAR - 0.07, dy = p.y >= ma[1] ? 1 : -1, ym = p.y - dy * 0.03, za = Math.min(ZFACE + mv.z, ZREAR) - 0.04;
+        addCable('mgmt', [[ma[0], ma[1], ma[2] - 0.02], [ma[0], ma[1], za + pz * 0.5], [ma[0] + 0.02, ma[1] + 0.012, za - 0.008], [bx - 0.02, ma[1] + dy * 0.03, bz], [bx, ma[1] + dy * 0.06, bz], [bx, ym - dy * 0.04, bz], [bx - 0.03, ym, ZREAR - 0.03], [p.x + 0.03, ym, ZREAR - 0.03], [p.x, ym + dy * 0.006, ZREAR - 0.034], [p.x, p.y, ZREAR - 0.014]]);
         plug.push([ma[0], ma[1], ma[2] - 0.008, 0.012, 0.009, 0.016, '#cdb6ff']); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, '#cdb6ff']); }
       // power cords to the A and B strips
       if (!low) for (let p = 0; p < d.psu; p++) { const x = -0.18 + p * 0.078 + 0.018, y = y0 + (Sv.u === 1 ? U / 2 : 0.024), z = ZFACE - Sv.depth, sgn = p ? 1 : -1, px = sgn * (W / 2 - 0.052), py = Math.max(0.33, Math.min(1.8, y + 0.02 + (i % 3) * 0.012)), zp = -D / 2 + 0.079;
         addCable(p ? 'pwrB' : 'pwrA', [[x, y, z - 0.002 + pz], [x, y, z - 0.035 + pz * 0.4], [x + (px - x) * 0.5, y - 0.02, Math.min(z - 0.05, zp - 0.03)], [px, py, zp - 0.04], [px, py, zp]], 14); }
     });
-    // top of rack, all facing the back: ToR A (primary), cable manager, ToR B (backup), management switch
-    if (anySw) {
-      [39, 40, 41, 42].forEach(u => { const b = baked('blank', () => blank(1)); b.position.set(0, uY(u), ZFACE); g.add(b); });
-      const mgr = baked('mgr', () => { const q = new THREE.Group(), yM = 0; kbox(RAIL, U - 0.001, 0.002, KM.black, 0, yM + U / 2, 0, q); const fg = []; for (let i = 0; i < 17; i++) [0.004, U - 0.005].forEach(y => fg.push([-0.2 + i * 0.025, yM + y, -0.03, 0.004, 0.004, 0.06])); inst(G.box, KM.plastic, fg, q);
-        at(klabel('▲  TOR A  ·  PRIMARY', 0.085, 0.011, { color: '#06222a', bg: '#2ee6ff', px: 256, size: 0.6 }), -0.17, yM + U / 2 + 0.008, -0.003, q, Math.PI); at(klabel('▼  TOR B  ·  BACKUP', 0.085, 0.011, { color: '#2a0620', bg: '#ff3fb4', px: 256, size: 0.6 }), -0.17, yM + U / 2 - 0.008, -0.003, q, Math.PI); return q; });
-      mgr.position.set(0, uY(MGR_U), ZREAR); g.add(mgr);
-      ['A', 'B', 'M'].forEach((k, si) => { const s = r[swKey(k)]; if (!s) { addHit(g, 0.45, U - 0.004, 0.02, 0, uY(SW_U[k]) + U / 2, ZREAR - 0.02, { kind: 'swslot', rack: r.id, sw: k }); return; }
-        const m = baked('sw:' + s.model, () => netSwitch(swModel(s.model), { cables: false, usedList: [], uplinks: [] })); m.rotation.y = Math.PI; m.position.set(0, uY(SW_U[k]), ZREAR); g.add(m);
-        addHit(g, 0.45, U - 0.002, 0.016, 0, uY(SW_U[k]) + U / 2, ZREAR - 0.022, { kind: 'sw', rack: r.id, sw: k });
-        if (s.broken) { const x = C.box(0.44, 0.004, 0.003, C.led('#ff3344'), 0, uY(SW_U[k]) + U - 0.004, ZREAR - 0.004, g); x.userData.skip = true; x.userData.glow = 1; }
-        // uplinks go up through the roof at the back
-        if (k === 'M') { if (s.wired && ports.M.up[0]) { const p = ports.M.up[0], tx = 0.224; addCable('mgmt', [[p.x, p.y, ZREAR - 0.014], [p.x, p.y + 0.004, ZREAR - 0.045], [p.x - 0.03, p.y + 0.02, ZREAR - 0.062], [-tx + 0.01, p.y + 0.03, ZREAR - 0.066], [-tx, uY(43) + 0.01, ZREAR - 0.06], [-tx, H + 0.02, ZREAR - 0.05]], 18); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, '#cdb6ff']); } }
-        else (s.up || []).forEach((u, n) => { if (!u || !ports[k].up[n]) return; const p = ports[k].up[n], tx = 0.2 + si * 0.012 + n * 0.006; addCable(u.ctype, [[p.x, p.y, ZREAR - 0.014], [p.x, p.y + 0.004, ZREAR - 0.045], [p.x - 0.03, p.y + 0.02, ZREAR - 0.062], [-tx + 0.01, p.y + 0.03, ZREAR - 0.066], [-tx, uY(43) + 0.01, ZREAR - 0.06], [-tx, H + 0.02, ZREAR - 0.05]], 18); plug.push([p.x, p.y, ZREAR - 0.012, 0.012, 0.009, 0.016, '#b9bec4']);
-          ledItems.push([p.x, p.y + 0.009, ZREAR - 0.003, 0.004, 0.0016, 0.001, HSx.swUp(st, r, k) ? LED.cyan : LED.amber]); });
-      });
-    } else addHit(g, 0.45, U * 4, 0.02, 0, uY(39) + U * 2, ZREAR - 0.02, { kind: 'swslot', rack: r.id, sw: 'A' });
+    // switches sit wherever they were mounted, ports facing the back
+    swList(r).forEach(([k, s]) => { const y = uY(s.u);
+      const m = baked('sw:' + s.model, () => netSwitch(swModel(s.model), { cables: false, usedList: [], uplinks: [] })); m.rotation.y = Math.PI; m.position.set(0, y, ZREAR); g.add(m);
+      if (r.blanks) { const b = baked('blank', () => blank(1)); b.position.set(0, y, ZFACE); g.add(b); }
+      addHit(g, 0.45, U - 0.002, 0.016, 0, y + U / 2, ZREAR - 0.022, { kind: 'sw', rack: r.id, sw: k });
+      if (s.broken) { const x = C.box(0.44, 0.004, 0.003, C.led('#ff3344'), 0, y + U - 0.004, ZREAR - 0.004, g); x.userData.skip = true; x.userData.glow = 1; }
+      const role = k === 'M' ? null : HSx.swSide(r, k), tag = C.box(0.018, U - 0.012, 0.002, C.led(k === 'M' ? '#9b5cf0' : role === 'A' ? '#2ee6ff' : '#ff3fb4'), 0.231, y + U / 2, ZREAR - 0.003, g); tag.userData.skip = true;
+      // the management switch links itself to the management core
+      if (k === 'M' && s.wired && ports.M.up[0]) { const p = ports.M.up[0], tx = 0.192; addCable('mgmt', [[p.x, p.y, ZREAR - 0.014], [p.x, p.y + 0.004, ZREAR - 0.045], [p.x - 0.03, p.y + 0.02, ZREAR - 0.062], [-tx + 0.01, p.y + 0.03, ZREAR - 0.066], ...(H - p.y > 0.3 ? [[-tx, p.y + 0.09, ZREAR - 0.066]] : []), [-tx, H - 0.03, ZREAR - 0.06], [-tx, H + 0.02, ZREAR - 0.05]], 18); plug.push([p.x, p.y, ZREAR - 0.012, 0.011, 0.008, 0.016, '#cdb6ff']); }
+    });
+    if (!r.tor && !r.torB && !umap[41]) addHit(g, 0.45, U, 0.02, 0, uY(42) + U / 2, ZREAR - 0.02, { kind: 'swslot', rack: r.id, sw: 'A' });
+    // hooks for cables on both rear posts, and a holder on the ceiling
+    if (!low) { g.add(baked('hooks', hooksModel)); g.add(baked('holder', () => holderModel(C.ROOM.h))); }
+    ['L', 'R'].forEach(s => { for (let n = 0; n < HOOKS; n++) { const p = hookPos(s + n); addHit(g, 0.06, 0.09, 0.06, p.x, p.y, p.z, { kind: 'hook', hook: s + n, rack: r.id }); } });
+    addHit(g, 0.13, 0.13, 0.13, HOLDER.x, HOLDER.y, HOLDER.z, { kind: 'hook', hook: `T:${r.zone}:${r.slot}`, rack: r.id });
+    // network cables, one by one along their hooks
+    const plugCol = c => (c === 'cat6' ? '#dfe6ea' : CABLES_FIBER.has(c) ? '#2a7bd6' : '#b9bec4'), inHand = C.held(r.id);
+    (r.wires || []).forEach(w => { [w.a, w.b].forEach(k => { if (!k || k[0] === 'c' || (w.i === inHand && k !== C.heldFrom())) return; const p = endPos(r, k); if (!p) return; plug.push([p.x, p.y, p.z - 0.008, 0.0115, 0.0085, 0.016, plugCol(w.c)]);
+        if (k[0] === 's' || k[0] === 'u') { const e = k.split(':'), live = online && HSx.swUp(st, r, e[1]) && w.a && w.b; ledItems.push([p.x + (k[0] === 's' ? 0.005 : 0), p.y + (k[0] === 's' ? 0.0075 : 0.009), ZREAR - 0.003, 0.004, 0.0016, 0.001, live ? LED.green : LED.amber]); } });
+      if (w.i === inHand) return; const q = WR.wirePath(r, w); if (!q) return; wires[w.i] = { pts: q.pts, up: !!(w.b && w.b[0] === 'c') };
+      addCable(w.c, q.pts.map(p => [p.x, p.y, p.z]), Math.min(90, Math.max(20, q.pts.length * 5)));
+      if (q.loose) { const p = q.loose; plug.push([p.x, p.y - 0.01, p.z, 0.0115, 0.026, 0.0095, plugCol(w.c)]); addHit(g, 0.06, 0.12, 0.06, p.x, p.y + 0.01, p.z, { kind: 'loose', wire: w.i, rack: r.id }); } });
+    // SFP modules clicked into ports
+    Object.keys(r.mods || {}).forEach(k => { const p = endPos(r, k); if (p) { plug.push([p.x, p.y, p.z - 0.004, 0.0135, 0.0095, 0.018, '#aeb6bd']); plug.push([p.x, p.y + 0.0055, p.z - 0.014, 0.008, 0.002, 0.012, '#2f7dd8']); } });
     // one merged mesh per cable colour, one instanced mesh for plug heads, one for port lights
     const colOf = k => ({ pwrA: '#17191c', pwrB: '#5d636b' }[k] || CABLE[k] || '#2f6fd6');
     Object.keys(cableGeo).forEach(k => { const geo = cableGeo[k].length > 1 ? mergeGeometries(cableGeo[k], false) : cableGeo[k][0]; cableGeo[k].forEach(x => x !== geo && x.dispose()); const m = new THREE.Mesh(geo, paint(colOf(k), { roughness: 0.5 })); m.userData.skip = true; g.add(m); });
@@ -149,7 +154,7 @@ export function installV4(C) {
     const keep = new Set([top, cs, lab]), detail = g.children.filter(c => !keep.has(c) && !c.userData.hit);
     scene.add(g); C.fxRack(r, g);
     const far = farRack(r); far.visible = false; g.add(far);
-    world.racks[r.id] = { g, sig: rackSig(r), top, hinge, detail, far, near: true };
+    world.racks[r.id] = { g, sig: rackSig(r), top, hinge, detail, far, near: true, wires };
     lodOne(world.racks[r.id], C.eye());
   }
   const farBody = paint('#16181b', { roughness: 0.7 }), farSw = paint('#2c3036', { roughness: 0.6 }), farCab = paint('#27405f', { roughness: 0.6 });
@@ -159,8 +164,8 @@ export function installV4(C) {
     (r.gear || []).forEach(x => { const n = HSx.uOf(x.model); bx(0.44, n * U - 0.003, 0.5, farSw, 0, uY(x.u) + n * U / 2, ZFACE - 0.25); });
     r.bays.forEach((d, i) => { if (!d) return; const Sv = SERVERS[d.model], h = Sv.u * U, y0 = uY(bayU(i));
       bx(0.44, h - 0.003, Sv.depth, farBody, 0, y0 + h / 2, ZFACE - Sv.depth / 2); const f = C.plane(0.44, h - 0.003, C.faceMat(d.model), 0, y0 + h / 2, ZFACE + 0.002, t); f.userData.skip = true; });
-    [['tor', 'A'], ['torB', 'B'], ['mgmt', 'M']].forEach(([key, k]) => { if (r[key]) bx(0.44, U - 0.004, 0.36, farSw, 0, uY(SW_U[k]) + U / 2, ZREAR + 0.18); });
-    if (r.bays.some(d => d && (d.links || []).some(L => L))) bx(0.05, uY(39) - 0.2, 0.03, farCab, W / 2 - 0.074, (uY(39) + 0.2) / 2, ZREAR - 0.05);
+    swList(r).forEach(([, s]) => bx(0.44, U - 0.004, 0.36, farSw, 0, uY(s.u) + U / 2, ZREAR + 0.18));
+    if ((r.wires || []).length) bx(0.05, 1.6, 0.03, farCab, W / 2 - 0.074, 1.0, ZREAR - 0.05);
     const b = bake(t, { shadow: false }); b.children.forEach(m => { m.userData.baked = false; }); return b;
   }
   function lodOne(w, eye) { if (!w.far) return; const dx = w.g.position.x - eye.x, dz = w.g.position.z - eye.z, d2 = dx * dx + dz * dz, lim = [4.5, 6, 7.5][C.gq()] + (w.near ? 1 : 0);
@@ -177,14 +182,23 @@ export function installV4(C) {
   const refCache = {};
   function serverRef(model, tier) { const k = model + ':' + tier; if (!refCache[k]) { const s = server(model, { seed: 1, speed: SPEEDS[tier] }); refCache[k] = { nics: s.userData.nics.map(v => v.clone()), mgmt: s.userData.mgmt.clone() }; } return refCache[k]; }
 
+  /** Where a cable end plugs in, in rack-local space (null for a port that is gone or not on this rack). */
+  function endPos(r, k) { const e = k.split(':'), n = +e[2];
+    if (e[0] === 'j') { const i = r.bays.findIndex(d => d && d.id === e[1]); if (i < 0) return null; const d = r.bays[i], v = serverRef(d.model, d.parts.nic || 0).nics[n]; return v ? new THREE.Vector3(v.x, uY(bayU(i)) + v.y, ZFACE + v.z + (C.pulled() === d.id ? PULL : 0)) : null; }
+    if (e[0] === 'n') { const x = (r.gear || []).find(q => q.id === e[1]); return x ? panelPorts(x.u)[n] || null : null; }
+    const s = swAt(r, e[1]); return s ? portPos(s.model, s.u)[e[0] === 'u' ? 'up' : 'acc'][n] || null : null; }
+  const WR = installWires({ HSx, scene, world, endPos, zoneOf: C.zoneOf, slotX: C.slotX, zZ: C.zZ, gq: C.gq, get st() { return S(); } });
   /** Which port of a switch is the crosshair on? point is in world space. Returns {i, up} or null. */
-  function portAtPoint(r, k, point) {
-    const w = world.racks[r.id], s = r[swKey(k)]; if (!w || !s) return null; const p = w.g.worldToLocal(point.clone()), P = portPos(s.model, k); let best = null, bd = 0.011;
+  function portAtPoint(r, k, point, gid) {
+    const w = world.racks[r.id], s = k === 'panel' ? null : swAt(r, k), x = k === 'panel' && (r.gear || []).find(q => q.id === gid); if (!w || (!s && !x)) return null; const p = w.g.worldToLocal(point.clone()), P = x ? { acc: panelPorts(x.u), up: [] } : portPos(s.model, s.u); let best = null, bd = 0.011;
     P.acc.forEach((q, i) => { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = { i, up: false, pos: q }; } });
     if (k !== 'M') P.up.forEach((q, i) => { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd + 0.004) { bd = d; best = { i, up: true, pos: q }; } });
     return best;
   }
   const hl = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.014, 0.004), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.75, depthTest: false })); hl.visible = false; hl.renderOrder = 5; scene.add(hl);
+  const hookHl = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.005, 8, 24), new THREE.MeshBasicMaterial({ color: '#35ff7a', transparent: true, opacity: 0.9, depthTest: false })); hookHl.visible = false; hookHl.renderOrder = 6; scene.add(hookHl);
+  /** Ring around the hook under the crosshair. */
+  function markHook(h) { hookHl.visible = !!h; if (!h) return; if (isHolder(h.hook)) { hookHl.position.copy(WR.holderPos(h.hook)); hookHl.rotation.set(0, Math.PI / 2, 0); return; } const w = world.racks[h.rack]; if (!w) { hookHl.visible = false; return; } hookHl.position.copy(w.g.localToWorld(hookPos(h.hook))); hookHl.rotation.set(Math.PI / 2, 0, 0); }
   function highlight(r, pos) { if (!r || !pos) { hl.visible = false; return; } const w = world.racks[r.id]; if (!w) { hl.visible = false; return; } hl.position.copy(w.g.localToWorld(pos.clone().setZ(pos.z - 0.012))); hl.quaternion.copy(w.g.quaternion); hl.visible = true; }
 
 
@@ -343,5 +357,5 @@ export function installV4(C) {
   }
   function tickRotors(dt) { const st = S(); st.infra.forEach(x => { const w = world.infra[x.id]; if (!w || !w.rot || !w.rot.length) return; const sp = x.broken ? 0 : x.kind === 'gen' ? (x.state === 'run' ? 14 : 0) : x.kind === 'cool' ? 3 + 9 * Math.min(1, (x.heat || 0) / Math.max(1, x.cap || 1)) : x.kind === 'heat' ? 3 + 8 * Math.min(1, (st.sites[x.site].heatLoad || 0) / Math.max(1, st.sites[x.site].heatCap || 1)) : 4; w.rot.forEach(r => { r.rotation.z += dt * sp; }); }); }
 
-  return { rackSig, buildRack, tickLod, portAtPoint, highlight, addHit, PULL, tickPull, infraPos, infraSig, buildInfra, syncYard, buildYard, solids, bounds, buildWestWall, buildBus, tickRotors, busZ, BUS_Y, backOf, DOOR, X0, TXPOS, SWGPOS, TANKPOS, MGMTPOS, BENCHPOS };
+  return { rackSig, buildRack, tickLod, portAtPoint, highlight, markHook, endPos, WR, addHit, PULL, tickPull, infraPos, infraSig, buildInfra, syncYard, buildYard, solids, bounds, buildWestWall, buildBus, tickRotors, busZ, BUS_Y, backOf, DOOR, X0, TXPOS, SWGPOS, TANKPOS, MGMTPOS, BENCHPOS };
 }
